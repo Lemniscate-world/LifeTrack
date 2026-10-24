@@ -4,7 +4,8 @@
 // engine goes one step further — it adopts the top suggested protocols by
 // itself (creating the linked habits) at startup and on the ingestion
 // heartbeat. Idempotent: adopted protocols become "already pursued" on the
-// next pass. Opt-out via the knowledgeAutoAdopt preference (default ON).
+// next pass. Opt-in via the knowledgeAutoAdopt preference (default OFF:
+// never auto-create habits without explicit consent).
 
 import {
   exportAllData, getPreferences, getHabits, getProtocols, addHabit,
@@ -20,7 +21,7 @@ import type { AppData } from './types';
  */
 export function runAutoKnowledge(maxAuto = 2): number {
   try {
-    if (getPreferences().knowledgeAutoAdopt === false) return 0;
+    if (getPreferences().knowledgeAutoAdopt !== true) return 0;
     const d = exportAllData() as unknown as AppData;
     const report = buildPreferenceReport({
       habits: d.habits ?? [],

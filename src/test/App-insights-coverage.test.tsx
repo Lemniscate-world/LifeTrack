@@ -129,7 +129,7 @@ describe('InsightsView — action buttons navigate', () => {
     }
   });
 
-  it('View history action navigates to history', async () => {
+  it('no longer offers a View history action', async () => {
     const user = userEvent.setup();
     // Create a habit with enough check-ins to trigger MISS_PATTERN or TREND
     const h = addHabit('Swim');
@@ -143,11 +143,8 @@ describe('InsightsView — action buttons navigate', () => {
     render(<App />);
     await user.click(screen.getByText('Insights'));
 
-    const viewHistoryBtns = screen.queryAllByText('View history');
-    if (viewHistoryBtns.length > 0) {
-      await user.click(viewHistoryBtns[0]);
-      expect(screen.getByText('History').className).toContain('active');
-    }
+    expect(screen.queryAllByText('View history')).toHaveLength(0);
+    expect(screen.queryByText('History')).toBeNull();
   });
 
   it('Link now action triggers stack linking', async () => {

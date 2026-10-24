@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
-  resetStore, addHabit, toggleCheckIn, getHabits, getPreferences, setProtocols,
+  resetStore, addHabit, toggleCheckIn, getHabits, getPreferences, setProtocols, updatePreferences,
 } from '../store';
 import { runAutoKnowledge } from '../knowledgeEngine';
 import { SEED_PROTOCOLS } from '../protocols';
@@ -18,6 +18,8 @@ describe('knowledgeEngine.runAutoKnowledge', () => {
 
   it('adopts top suggested protocols for weak domains and converges', { timeout: 20000 }, () => {
     // One neglected habit → weak domain(s) → ranked protocol suggestions.
+    // Opt-in required (default OFF).
+    updatePreferences({ knowledgeAutoAdopt: true });
     const h = addHabit('Gym');
     setProtocols(SEED_PROTOCOLS);
     const d = new Date(Date.now() - 20 * 86400000);
@@ -38,6 +40,17 @@ describe('knowledgeEngine.runAutoKnowledge', () => {
     }
     expect(created).toBe(0);
     expect(getHabits().length).toBeGreaterThanOrEqual(before + first);
+  });
+
+  it('stays off unless explicitly opted in (default OFF)', () => {
+    const h = addHabit('Gym');
+    setProtocols(SEED_PROTOCOLS);
+    const d = new Date(Date.now() - 20 * 86400000);
+    const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    toggleCheckIn(h.id, k);
+    expect(getPreferences().knowledgeAutoAdopt).not.toBe(true);
+    expect(runAutoKnowledge()).toBe(0);
+    expect(getHabits()).toHaveLength(1);
   });
 
   it('respects the knowledgeAutoAdopt opt-out', () => {

@@ -1216,6 +1216,196 @@ function detectArchiveCandidates(habits: Habit[], days: Map<string, DayRow>, tod
   return out.slice(0, 1);
 }
 
+// ---------- 17. automaticity (Lally et al. 2009): 66 days to automatic ----------
+// A habit becomes automatic after a median of 66 daily repetitions
+// (range 18–254). Crossing that line in YOUR data means the behaviour now
+// runs on cue, not willpower — protect the cue, and relapses cost less
+// dread. Cards fire on current runs (alive now) and proven best runs.
+
+function habitDoneRuns(habitId: string, days: Map<string, DayRow>): { current: number; best: number } {
+  const dates = [...days.keys()].sort();
+  let best = 0;
+  let run = 0;
+  let prev: string | null = null;
+  for (const d of dates) {
+    const done = days.get(d)!.done.has(habitId);
+    if (done && (prev === null || shiftDate(prev, 1) === d)) run++;
+    else if (done) run = 1;
+    else run = 0;
+    if (run > best) best = run;
+    prev = d;
+  }
+  // current = run ending on the latest date (or the day before if today
+  // isn't done yet — the run is still alive).
+  let current = 0;
+  for (let i = dates.length - 1; i >= 0; i--) {
+    if (days.get(dates[i])!.done.has(habitId)) current++;
+    else if (i === dates.length - 1) continue;
+    else break;
+  }
+  return { current, best };
+}
+
+function detectAutomaticity(habits: Habit[], days: Map<string, DayRow>): DeepInsight[] {
+  const scored: { card: DeepInsight; rank: number }[] = [];
+  for (const h of habits.filter((x) => !x.archived)) {
+    if (classifyHabitKind(h) === 'avoid') continue; // abstinence has its own card
+    const { current, best } = habitDoneRuns(h.id, days);
+    if (current >= 66) {
+      scored.push({
+        rank: current + 1000,
+        card: {
+          id: `auto|${h.id}`,
+          icon: '⚙️',
+          title: `« ${h.name} » est automatique (${current}j)`,
+          body: `Tu as enchaîné ${current} jours d’affilée — au-delà de la médiane d’automaticité (~66 répétitions quotidiennes avant qu’un geste tourne sur déclencheur, pas sur volonté). Le travail n’est plus de « tenir », mais de protéger le déclencheur (lieu, heure, stack). Source : Lally et al., European Journal of Social Psychology, 2009.`,
+          stat: `série ${current}j · seuil 66j · Lally 2009`,
+        },
+      });
+    } else if (best >= 66) {
+      scored.push({
+        rank: best,
+        card: {
+          id: `auto|${h.id}`,
+          icon: '⚙️',
+          title: `« ${h.name} » a déjà été automatique`,
+          body: `Record à ${best} jours : ce geste a déjà franchi le seuil d’automaticité (~66j, Lally et al. 2009). Tu ne repars pas de zéro — tu rallumes un circuit existant. Reprends le même déclencheur qu’à l’époque.`,
+          stat: `record ${best}j · seuil 66j · Lally 2009`,
+          action: { label: 'Voir la grille', view: 'grid' },
+        },
+      });
+    } else if (current >= 18) {
+      scored.push({
+        rank: current,
+        card: {
+          id: `auto|${h.id}`,
+          icon: '🧱',
+          title: `« ${h.name} » en chantier d’automaticité (${current}j)`,
+          body: `Série de ${current} jours : tu es entré dans la fenêtre 18–254 jours où un geste devient automatique (médiane ~66j, Lally et al. 2009). C’est LA zone où chaque jour compte double — rate, et le compteur psychologique repart ; tiens, et le geste se câblera. Version mini autorisée, zéro non.`,
+          stat: `série ${current}j · fenêtre 18–66j · Lally 2009`,
+          action: { label: 'Voir la grille', view: 'grid' },
+        },
+      });
+    }
+  }
+  return scored.sort((a, b) => b.rank - a.rank).slice(0, 2).map((s) => s.card);
+}
+
+// ---------- 18. fresh-start effect (Dai, Milkman et al. 2014) ----------
+// Temporal landmarks (Mondays, 1st of the month) reopen motivation: people
+// restart aspirational behaviour more after landmarks. Measured here as the
+// share of YOUR restarts (done day after a 3+ day gap) landing on a Monday
+// or a 1st — vs ~17% expected by chance.
+
+function detectFreshStart(habits: Habit[], checkIns: CheckIn[]): DeepInsight[] {
+  const doneByHabit = new Map<string, Set<string>>();
+  for (const ci of checkIns) {
+    if (!ci.completed) continue;
+    let s = doneByHabit.get(ci.habitId);
+    if (!s) { s = new Set(); doneByHabit.set(ci.habitId, s); }
+    s.add(ci.date);
+  }
+  let restarts = 0;
+  let fresh = 0;
+  for (const h of habits.filter((x) => !x.archived)) {
+    const done = doneByHabit.get(h.id);
+    if (!done || done.size < 8) continue;
+    const sorted = [...done].sort();
+    for (let i = 0; i < sorted.length; i++) {
+      const d = sorted[i];
+      // gap before d: no done in the 3 previous days, but history exists earlier
+      let gap = 0;
+      for (let g = 1; g <= 3; g++) {
+        if (!done.has(shiftDate(d, -g))) gap++;
+      }
+      if (gap < 3) continue;
+      const hasEarlier = sorted.some((x) => x < shiftDate(d, -3));
+      if (!hasEarlier) continue;
+      restarts++;
+      const dt = new Date(`${d}T00:00:00Z`);
+      if (dt.getUTCDay() === 1 || dt.getUTCDate() === 1) fresh++;
+    }
+  }
+  if (restarts < 5 || fresh / restarts < 0.45) return [];
+  const pct = Math.round((fresh / restarts) * 100);
+  return [{
+    id: 'fresh',
+    icon: '🌅',
+    title: `Tu repars les lundis et les 1ers (${pct}%)`,
+    body: `${fresh} de tes ${restarts} reprises suivent un lundi ou un 1er du mois, contre ~17% par hasard : c’est l’effet fresh-start (Dai, Milkman et al., Management Science, 2014) — les repères temporels rouvrent la motivation. Exploite-le au lieu de le subir : calibre TES retours sur ces jours-là plutôt qu’au hasard.`,
+    stat: `${fresh}/${restarts} reprises sur repère · ~17% attendus · Dai 2014`,
+  }];
+}
+
+// ---------- 19. abstinence mastery: clean runs ----------
+// For avoid-habits (No PMO, sugar, alcohol…), the streak IS the product.
+// Longest clean run + current run, framed as a record to extend by +1 —
+// the unit of progress is the day, never the month.
+
+function detectAbstinenceMastery(habits: Habit[], days: Map<string, DayRow>): DeepInsight[] {
+  const scored: { card: DeepInsight; best: number }[] = [];
+  for (const h of habits.filter((x) => !x.archived)) {
+    if (classifyHabitKind(h) !== 'avoid') continue;
+    const { current, best } = habitDoneRuns(h.id, days);
+    if (best < 7) continue;
+    scored.push({
+      best,
+      card: {
+        id: `clean|${h.id}`,
+        icon: '🛡️',
+        title: current >= 3
+          ? `« ${h.name} » : ${current}j clean, record ${best}j`
+          : `« ${h.name} » : record ${best}j clean`,
+        body: current >= 3
+          ? `Tu tiens ${current} jours clean, record personnel à ${best}j. La règle qui marche en prévention de rechute (Marlatt) : ne vise pas le mois, vise +1 jour — chaque jour allonge le record ou le rapproche. Tes jours à risque connus restent sous vigilance.`
+          : `Record à ${best} jours clean sur « ${h.name} » : la preuve que le circuit tient. Un lapse n’est pas une rechute (effet de violation d’abstinence) — reprends dès le prochain lever et le compteur repart.`,
+        stat: `en cours ${current}j · record ${best}j · Marlatt`,
+        action: { label: 'Voir la grille', view: 'grid' },
+      },
+    });
+  }
+  return scored.sort((a, b) => b.best - a.best).slice(0, 2).map((s) => s.card);
+}
+
+// ---------- 20. implementation intentions leverage (Gollwitzer 1999) ----------
+// Linking a cue to a response ("si-alors") roughly doubles follow-through
+// vs bare goals. Measured with YOUR plans: completion rate of habits WITH
+// si-alors plans vs habits WITHOUT, last 60 tracked days, z-tested.
+
+function detectIfThenLeverage(habits: Habit[], days: Map<string, DayRow>, today: Date): DeepInsight[] {
+  const todayStr = today.toISOString().slice(0, 10);
+  const withK = { k: 0, n: 0 };
+  const withoutK = { k: 0, n: 0 };
+  let withHabits = 0;
+  let withoutHabits = 0;
+  for (const h of habits.filter((x) => !x.archived)) {
+    let k = 0;
+    let n = 0;
+    for (let i = 1; i <= 60; i++) {
+      const d = shiftDate(todayStr, -i);
+      const r = days.get(d);
+      if (!r || !r.tracked.has(h.id)) continue;
+      n++;
+      if (r.done.has(h.id)) k++;
+    }
+    if (n < 10) continue;
+    if ((h.ifThen?.length ?? 0) > 0) { withK.k += k; withK.n += n; withHabits++; }
+    else { withoutK.k += k; withoutK.n += n; withoutHabits++; }
+  }
+  if (withHabits === 0 || withoutHabits === 0) return [];
+  const p = twoPropP(withK.k, withK.n, withoutK.k, withoutK.n);
+  const diff = withK.k / withK.n - withoutK.k / withoutK.n;
+  if (p === null || p >= 0.05 || diff < 0.1) return [];
+  return [{
+    id: 'ifthen-lev',
+    icon: '🧭',
+    title: `Tes plans si-alors ajoutent +${Math.round(diff * 100)}pts`,
+    body: `Habitudes AVEC plan si-alors : ${Math.round((withK.k / withK.n) * 100)}% (${withK.k}/${withK.n}, ${withHabits} habitudes) vs ${Math.round((withoutK.k / withoutK.n) * 100)}% sans (${withoutK.k}/${withoutK.n}) sur 60 jours · ${fmtP(p)}. C’est l’effet implementation intentions (Gollwitzer 1999) mesuré chez toi : équipe chaque habitude nue d’un plan « SI obstacle, ALORS version 2 minutes ».`,
+    stat: `+${Math.round(diff * 100)}pts · ${fmtP(p)} · 60j · Gollwitzer 1999`,
+    action: { label: 'Voir la grille', view: 'grid' },
+  }];
+}
+
 // ---------- entry ----------
 
 // ---------- what-the-hell effect (Polivy & Herman): after ONE missed day,
@@ -1350,13 +1540,17 @@ export function generateDeepInsights(
       ...detectStreakRisk(habits, days, today),
       ...detectFirstCheckEffect(checkIns, days),
       ...detectChains(habits, days),
+      ...detectAutomaticity(habits, days),
+      ...detectFreshStart(habits, checkIns),
       ...detectGoalCalibration(habits, checkIns, days, today),
       ...detectVigilancePlans(habits, checkIns, days, today),
+      ...detectAbstinenceMastery(habits, days),
       ...detectWhatTheHell(habits, checkIns, today),
       ...detectGoalGradient(habits, checkIns, today),
       ...detectCannibalization(habits, days),
       ...detectWeekendDrift(habits, days, today),
       ...detectPairSynergy(habits, days),
+      ...detectIfThenLeverage(habits, days, today),
       ...detectWeeklyLoad(days, today),
       ...detectOwnWords(checkIns, today),
       ...detectKnowledgeBridge(habits, days, today, protocols),
@@ -1367,7 +1561,7 @@ export function generateDeepInsights(
       ...detectDoseResponse(days),
       ...detectRestartPattern(habits, checkIns, days, today),
     ];
-    return out.slice(0, 11);
+    return out.slice(0, 14);
   } catch {
     return [];
   }
