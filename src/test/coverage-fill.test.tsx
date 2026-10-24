@@ -38,29 +38,12 @@ describe('App.tsx — Insights empty state (lines 1337-1350)', () => {
 });
 
 // ============================================================================
-// App.tsx — History view
+// App.tsx — History view removed (tab deleted, timeline lives in HistoryView)
 // ============================================================================
-describe('App.tsx — History view', () => {
-  it('switches to History tab and shows empty state', async () => {
-    const user = userEvent.setup();
+describe('App.tsx — History view removed', () => {
+  it('no longer shows a History tab', async () => {
     render(<App />);
-
-    await user.click(screen.getByText('History'));
-    // History should render even with no data
-    expect(screen.getByText('History')).toBeInTheDocument();
-  });
-
-  it('History view shows check-ins after adding data', async () => {
-    const user = userEvent.setup();
-    const habit = addHabit('Test');
-    toggleCheckIn(habit.id, '2026-07-02');
-    toggleCheckIn(habit.id, '2026-07-01');
-
-    render(<App />);
-    await user.click(screen.getByText('History'));
-
-    // History view should show check-in records
-    expect(screen.getByText('History')).toBeInTheDocument();
+    expect(screen.queryByText('History')).toBeNull();
   });
 });
 
@@ -194,42 +177,42 @@ describe('App.tsx — Ctrl+number tab switching', () => {
     expect(screen.getByText('Statistics')).toBeInTheDocument();
   });
 
-  it('switches to History view via Ctrl+3', async () => {
+  it('switches to Stacks view via Ctrl+3', async () => {
     const user = userEvent.setup();
     addHabit('Test');
     render(<App />);
 
     await user.keyboard('{Control>}3{/Control}');
-    expect(screen.getByText('History')).toBeInTheDocument();
-  });
-
-  it('switches to Stacks view via Ctrl+4', async () => {
-    const user = userEvent.setup();
-    addHabit('Test');
-    render(<App />);
-
-    await user.keyboard('{Control>}4{/Control}');
     expect(screen.getByText('Stacks')).toBeInTheDocument();
   });
 
-  it('switches to Chaos via Ctrl+9', async () => {
+  it('switches to Insights view via Ctrl+5', async () => {
     const user = userEvent.setup();
     addHabit('Test');
     render(<App />);
 
-    await user.keyboard('{Control>}9{/Control}');
+    await user.keyboard('{Control>}5{/Control}');
+    expect(screen.getByText('Insights')).toBeInTheDocument();
+  });
+
+  it('switches to Chaos via Ctrl+6', async () => {
+    const user = userEvent.setup();
+    addHabit('Test');
+    render(<App />);
+
+    await user.keyboard('{Control>}6{/Control}');
     expect(screen.getByText('Chaos Pressure')).toBeInTheDocument();
   });
 
-  it('switches back to Grid via Ctrl+2', async () => {
+  it('switches back to Grid via Ctrl+1', async () => {
     const user = userEvent.setup();
     addHabit('Test');
     render(<App />);
 
-    // Go to another view first (Ctrl+1 = Today)
-    await user.keyboard('{Control>}1{/Control}');
-    // Then back to grid (Ctrl+2)
+    // Go to another view first (Ctrl+2 = Statistics)
     await user.keyboard('{Control>}2{/Control}');
+    // Then back to grid (Ctrl+1)
+    await user.keyboard('{Control>}1{/Control}');
     // Grid view should be active — verify the habit appears
     expect(screen.getByText('Test')).toBeInTheDocument();
   });

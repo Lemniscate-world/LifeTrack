@@ -280,7 +280,7 @@ export default function CorrelationsView() {
           </h2>
           <p style={{ color: 'var(--text-muted, #94a3b8)', margin: 0, fontSize: '0.85rem' }}>{subLabel}</p>
         </div>
-        {!isResultsTab && (
+        {isResultsTab && (
           <span style={{ background: 'var(--bg-alt)', padding: '0.35rem 0.75rem', borderRadius: '8px', fontSize: '0.8rem', border: '1px solid var(--border)', whiteSpace: 'nowrap' }}>
             {filteredResults.length} / {activeList.length} paires
           </span>
@@ -316,8 +316,8 @@ export default function CorrelationsView() {
         ))}
       </div>
 
-      {/* Filter toolbar (not on matrix/insights/trends) */}
-      {!isResultsTab && (
+      {/* Filter toolbar (only on raw results tabs) */}
+      {isResultsTab && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'center', background: 'var(--bg-alt)', padding: '0.85rem 1rem', borderRadius: '12px', marginBottom: '1.5rem', border: '1px solid var(--border)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
             <label style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Force :</label>
@@ -533,7 +533,7 @@ export default function CorrelationsView() {
       )}
 
       {/* RESULTS CARDS (same/lag/lag2/lag3/lag7/weekend/weekday) */}
-      {!isResultsTab && (
+      {isResultsTab && (
         results.length === 0 ? (
           <div style={{ padding: '2rem 1rem', textAlign: 'center', color: 'var(--text-muted)' }}>
             Pas encore assez de données pour cette analyse.

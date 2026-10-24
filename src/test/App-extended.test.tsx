@@ -27,9 +27,6 @@ describe('App view tabs', () => {
     await user.click(screen.getByText('Statistics'));
     expect(screen.getByText('Statistics').className).toContain('active');
 
-    await user.click(screen.getByText('History'));
-    expect(screen.getByText('History').className).toContain('active');
-
     await user.click(screen.getByText('Stacks'));
     expect(screen.getByText('Stacks').className).toContain('active');
 

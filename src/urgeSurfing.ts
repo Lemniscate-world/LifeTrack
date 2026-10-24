@@ -3,6 +3,7 @@
 // This module defines types, presets, and store functions.
 
 import type { AppData, UrgeEntry, CustomUrgeType } from './types';
+import { MAX_SOS_STEPS, MAX_SOS_STEP_LABEL } from './types';
 
 // --- Type for merged urge types (defaults + custom) ---
 
@@ -30,12 +31,28 @@ export interface UrgeStats {
 
 export const URGE_TYPES = [
   { id: 'craving', label: 'Craving', emoji: '🍫', color: '#F59E0B' },
+  { id: 'coffee', label: 'Café', emoji: '☕', color: '#6F4E37' },
   { id: 'procrastination', label: 'Procrastination', emoji: '📱', color: '#8B5CF6' },
   { id: 'anger', label: 'Anger', emoji: '😤', color: '#EF4444' },
   { id: 'anxiety', label: 'Anxiety', emoji: '😰', color: '#6366F1' },
   { id: 'boredom', label: 'Boredom', emoji: '🥱', color: '#6B7280' },
   { id: 'other', label: 'Other', emoji: '❓', color: '#10B981' },
 ];
+
+/**
+ * Default SOS kits (fallback when the user has no custom steps stored).
+ * Volatile micro-rituals, never habits — max 5 steps, one line each.
+ * User edits via setSosSteps() always win over these defaults.
+ */
+export const DEFAULT_SOS_STEPS: Record<string, string[]> = {
+  coffee: [
+    "Verre d'eau + 10 respirations lentes",
+    '5 min dehors, sans téléphone',
+    'Boisson chaude de remplacement (thé / tisane / déca)',
+    'Si après 14h : déca uniquement, sinon 1 petit café assis',
+    'Noter déclencheur : fatigue, ennui ou stress ?',
+  ],
+};
 
 // --- Custom Urge Types CRUD ---
 
@@ -85,7 +102,7 @@ export function addCustomUrgeType(name: string, emoji: string, color: string, co
   return ct;
 }
 
-export function updateCustomUrgeType(id: string, updates: Partial<Pick<CustomUrgeType, 'name' | 'emoji' | 'color' | 'defaultCounterHabits'>>): void {
+export function updateCustomUrgeType(id: string, updates: Partial<Pick<CustomUrgeType, 'name' | 'emoji' | 'color' | 'defaultCounterHabits' | 'sosSteps'>>): void {
   const ct = customTypes().find(t => t.id === id);
   if (ct) {
     Object.assign(ct, updates);
@@ -100,6 +117,67 @@ export function deleteCustomUrgeType(id: string): void {
     arr.splice(idx, 1);
     _notify();
   }
+}
+
+// --- SOS kits: volatile micro-rituals per urge type (never habits) ---
+
+/** Clean free-form SOS labels: trim, drop empties, dedupe, cap count + length. */
+export function cleanSosSteps(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const s of raw) {
+    if (typeof s !== 'string') continue;
+    const v = s.trim().slice(0, MAX_SOS_STEP_LABEL);
+    if (!v || seen.has(v.toLowerCase())) continue;
+    seen.add(v.toLowerCase());
+    out.push(v);
+    if (out.length >= MAX_SOS_STEPS) break;
+  }
+  return out;
+}
+
+/**
+ * SOS steps for an urge type id (built-in or custom).
+ * Custom types read `CustomUrgeType.sosSteps`; built-in types read
+ * `preferences.urgeSosSteps` (they have no stored object of their own).
+ * Falls back to DEFAULT_SOS_STEPS so a fresh install already has a kit —
+ * any user edit via setSosSteps() wins over the default.
+ */
+export function getSosSteps(typeId: string): string[] {
+  const ct = customTypes().find(t => t.id === typeId);
+  if (ct?.sosSteps) return cleanSosSteps(ct.sosSteps);
+  try {
+    const prefs = _getData()?.preferences as unknown as Record<string, unknown> | undefined;
+    const map = prefs?.urgeSosSteps as unknown;
+    if (map && typeof map === 'object' && !Array.isArray(map)) {
+      const arr = (map as Record<string, unknown>)[typeId];
+      const cleaned = cleanSosSteps(arr);
+      if (cleaned.length > 0) return cleaned;
+    }
+  } catch { /* best-effort: no SOS */ }
+  return cleanSosSteps(DEFAULT_SOS_STEPS[typeId]);
+}
+
+/** Persist SOS steps for any urge type id (custom → on the type, built-in → prefs map). */
+export function setSosSteps(typeId: string, steps: string[]): void {
+  const cleaned = cleanSosSteps(steps);
+  const ct = customTypes().find(t => t.id === typeId);
+  if (ct) {
+    ct.sosSteps = cleaned.length > 0 ? cleaned : undefined;
+    _notify();
+    return;
+  }
+  const d = _getData();
+  if (!d.preferences) (d as unknown as Record<string, unknown>).preferences = { darkMode: false, theme: '' };
+  const prefs = d.preferences as unknown as Record<string, unknown>;
+  const map = (prefs.urgeSosSteps && typeof prefs.urgeSosSteps === 'object' && !Array.isArray(prefs.urgeSosSteps))
+    ? { ...(prefs.urgeSosSteps as Record<string, string[]>) }
+    : {} as Record<string, string[]>;
+  if (cleaned.length > 0) map[typeId] = cleaned;
+  else delete map[typeId];
+  prefs.urgeSosSteps = map;
+  _notify();
 }
 
 // --- Store accessors (data lives in AppData.urges) ---

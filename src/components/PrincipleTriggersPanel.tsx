@@ -1,9 +1,12 @@
 import { useState } from 'react';
 import type { CSSProperties } from 'react';
-import type { ChaosTrigger, Habit } from '../types';
+import type { ChaosTrigger, ChaosEventKind, Habit } from '../types';
+import { MAX_IF_THEN_TEXT, CHAOS_EVENT_KINDS, CHAOS_EVENT_KIND_LABELS } from '../types';
 import {
   addChaosTrigger,
   toggleChaosTrigger,
+  renameChaosTrigger,
+  setTriggerIfThen,
   getRoutinesForTrigger,
   addRoutine,
   deleteRoutine,
@@ -36,7 +39,13 @@ export default function PrincipleTriggersPanel({
 }: PrincipleTriggersPanelProps) {
   const [newLabel, setNewLabel] = useState('');
   const [newWeight, setNewWeight] = useState(25);
+  const [newKind, setNewKind] = useState<ChaosEventKind>('violation');
+  const [editingLabelId, setEditingLabelId] = useState<string | null>(null);
+  const [labelDraft, setLabelDraft] = useState('');
   const [newRoutineTrigger, setNewRoutineTrigger] = useState<string | null>(null);
+  const [ifThenEditing, setIfThenEditing] = useState<string | null>(null);
+  const [ifThenCue, setIfThenCue] = useState('');
+  const [ifThenAction, setIfThenAction] = useState('');
   const [newRoutineName, setNewRoutineName] = useState('');
   const [draftSteps, setDraftSteps] = useState<{ label: string; habitId?: string }[]>([]);
   const [newStepLabel, setNewStepLabel] = useState('');
@@ -59,7 +68,7 @@ export default function PrincipleTriggersPanel({
           return (
             <li
               key={trigger.id}
-              className={`principles-panel-item ${trigger.active ? 'is-active' : ''}`}
+              className={`principles-panel-item ${!trigger.active ? 'is-active' : ''}`}
             >
               <label className="principles-panel-row">
                 <input
@@ -67,20 +76,148 @@ export default function PrincipleTriggersPanel({
                   className="principles-panel-check"
                   checked={trigger.active}
                   onChange={() => toggleChaosTrigger(dimensionId, trigger.id)}
-                  aria-label={`Marquer ${trigger.label} comme ${trigger.active ? 'inactif' : 'actif'}`}
+                  aria-label={`Marquer ${trigger.label} comme ${trigger.active ? 'violé' : 'tenu'}`}
                 />
                 <span className="principles-panel-text">{trigger.label}</span>
+                <span className="principles-panel-kind" title={`Type d'event : ${CHAOS_EVENT_KIND_LABELS[trigger.kind ?? 'violation']}`}>
+                  {CHAOS_EVENT_KIND_LABELS[trigger.kind ?? 'violation']}
+                </span>
                 <span className="principles-panel-weight">+{trigger.weight}%</span>
-                <span className={`principles-panel-pill ${trigger.active ? 'is-on' : ''}`}>
-                  {trigger.active ? 'actif' : 'repos'}
+                <span className={`principles-panel-pill ${!trigger.active ? 'is-on' : ''}`}>
+                  {trigger.active ? 'tenu' : 'violé'}
                 </span>
               </label>
 
-              {routines.length > 0 && (
-                <div className="principles-panel-routines">
-                  <span className="principles-panel-routines-label">
+              {editingLabelId === trigger.id ? (
+                <div className="principles-panel-rename-form">
+                  <input
+                    value={labelDraft}
+                    autoFocus
+                    maxLength={120}
+                    onChange={(e) => setLabelDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && labelDraft.trim()) {
+                        if (renameChaosTrigger(dimensionId, trigger.id, labelDraft)) setEditingLabelId(null);
+                      }
+                      if (e.key === 'Escape') setEditingLabelId(null);
+                    }}
+                    aria-label="Renommer le principe"
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => {
+                      if (!labelDraft.trim()) return;
+                      if (renameChaosTrigger(dimensionId, trigger.id, labelDraft)) setEditingLabelId(null);
+                    }}
+                  >
+                    OK
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => setEditingLabelId(null)}
+                  >
+                    Annuler
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost principles-panel-rename-btn"
+                  onClick={() => {
+                    setLabelDraft(trigger.label);
+                    setEditingLabelId(trigger.id);
+                  }}
+                  title="Renommer ce principe"
+                >
+                  ✎ Renommer
+                </button>
+              )}
+
+              {trigger.ifThen ? (
+                <p className="principles-panel-ifthen" title="Bouclier du moment T">
+                  🛡️ Si {trigger.ifThen.cue} → {trigger.ifThen.action}
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost principles-panel-step-edit"
+                    onClick={() => {
+                      setIfThenCue(trigger.ifThen!.cue);
+                      setIfThenAction(trigger.ifThen!.action);
+                      setIfThenEditing(trigger.id);
+                    }}
+                    title="Modifier le si-alors"
+                  >
+                    ✎
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost principles-panel-step-edit"
+                    onClick={() => setTriggerIfThen(dimensionId, trigger.id, null)}
+                    title="Supprimer le si-alors"
+                  >
+                    ×
+                  </button>
+                </p>
+              ) : ifThenEditing === trigger.id ? (
+                <div className="principles-panel-ifthen-form">
+                  <input
+                    placeholder="Si… (ex. on me propose des œufs)"
+                    value={ifThenCue}
+                    autoFocus
+                    maxLength={MAX_IF_THEN_TEXT}
+                    onChange={(e) => setIfThenCue(e.target.value)}
+                    aria-label="Déclencheur du si-alors"
+                  />
+                  <input
+                    placeholder="Alors… (ex. je dis non merci)"
+                    value={ifThenAction}
+                    maxLength={MAX_IF_THEN_TEXT}
+                    onChange={(e) => setIfThenAction(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && ifThenCue.trim() && ifThenAction.trim()) {
+                        setTriggerIfThen(dimensionId, trigger.id, { cue: ifThenCue, action: ifThenAction });
+                        setIfThenEditing(null);
+                      }
+                      if (e.key === 'Escape') setIfThenEditing(null);
+                    }}
+                    aria-label="Action du si-alors"
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => {
+                      if (!ifThenCue.trim() || !ifThenAction.trim()) return;
+                      setTriggerIfThen(dimensionId, trigger.id, { cue: ifThenCue, action: ifThenAction });
+                      setIfThenEditing(null);
+                    }}
+                  >
+                    OK
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost principles-panel-add-ifthen"
+                  onClick={() => {
+                    setIfThenCue('');
+                    setIfThenAction('');
+                    setIfThenEditing(trigger.id);
+                  }}
+                  title="Un plan si-alors : le bouclier du moment T"
+                >
+                  + Si-alors
+                </button>
+              )}
+
+              {variant === 'full' && routines.length > 0 && (
+                <details
+                  className="principles-panel-routines"
+                  open={variant === 'full'}
+                >
+                  <summary className="principles-panel-routines-label">
                     Routines ({routines.length})
-                  </span>
+                  </summary>
                   {routines.map((routine) => {
                     const prog = routineProgress(routine);
                     return (
@@ -139,10 +276,10 @@ export default function PrincipleTriggersPanel({
                     </div>
                     );
                   })}
-                </div>
+                </details>
               )}
 
-              {isFormOpen ? (
+              {variant === 'full' && (isFormOpen ? (
                 <div className="principles-panel-form">
                   <input
                     placeholder="Nom de la routine (ex. Protocole matin)"
@@ -229,7 +366,7 @@ export default function PrincipleTriggersPanel({
                 >
                   + Routine fixe
                 </button>
-              )}
+                ))}
             </li>
           );
         })}
@@ -243,11 +380,22 @@ export default function PrincipleTriggersPanel({
           onChange={(e) => setNewLabel(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && newLabel.trim()) {
-              addChaosTrigger(dimensionId, newLabel.trim(), newWeight);
+              addChaosTrigger(dimensionId, newLabel.trim(), newWeight, newKind);
               setNewLabel('');
             }
           }}
         />
+        <select
+          value={newKind}
+          onChange={(e) => setNewKind(e.target.value as ChaosEventKind)}
+          aria-label="Type d'event"
+          title="Type d'event (rejet, conflit, tentation…)"
+          className="principles-panel-kind-select"
+        >
+          {CHAOS_EVENT_KINDS.map((k) => (
+            <option key={k} value={k}>{CHAOS_EVENT_KIND_LABELS[k]}</option>
+          ))}
+        </select>
         <div className="principles-panel-weight-field">
           <input
             type="number"
@@ -265,7 +413,7 @@ export default function PrincipleTriggersPanel({
           onClick={() => {
             const label = newLabel.trim();
             if (!label) return;
-            addChaosTrigger(dimensionId, label, newWeight);
+            addChaosTrigger(dimensionId, label, newWeight, newKind);
             setNewLabel('');
           }}
         >

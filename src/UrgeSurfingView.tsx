@@ -13,12 +13,15 @@ import {
   formatUrgeElapsed,
   getAllUrgeTypes,
   getDefaultCounterHabits,
+  getSosSteps,
+  setSosSteps,
   addCustomUrgeType,
   updateCustomUrgeType,
   deleteCustomUrgeType,
   type UrgeStats,
 } from './urgeSurfing';
 import { subscribe, getHabits } from './store';
+import { MAX_SOS_STEPS } from './types';
 
 const DEFAULT_COLORS = ['#F59E0B', '#8B5CF6', '#EF4444', '#6366F1', '#6B7280', '#10B981', '#EC4899', '#14B8A6'];
 
@@ -38,6 +41,8 @@ function UrgeSurfingView() {
   const [newTypeColor, setNewTypeColor] = useState(DEFAULT_COLORS[0]);
   const [newTypeHabits, setNewTypeHabits] = useState<Set<string>>(new Set());
   const [editingTypeId, setEditingTypeId] = useState<string | null>(null);
+  // SOS kit draft for the selected urge type (volatile ritual, hors Grid)
+  const [sosDraft, setSosDraft] = useState('');
 
   // Re-render every 10s to update elapsed time displays
   useEffect(() => {
@@ -220,6 +225,48 @@ function UrgeSurfingView() {
               </div>
             </div>
           )}
+          <div className="form-row urge-counter-habits">
+            <label>Kit SOS — mini-rituel hors Grid (max {MAX_SOS_STEPS}) :</label>
+            {(() => {
+              const sos = getSosSteps(selectedType);
+              return (
+                <>
+                  {sos.length > 0 && (
+                    <div className="habit-chips">
+                      {sos.map((s, i) => (
+                        <span key={i} className="chip active">
+                          {s}
+                          <button
+                            className="urge-delete-btn"
+                            title="Retirer cette étape"
+                            onClick={() => setSosSteps(selectedType, sos.filter((_, j) => j !== i))}
+                          >×</button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {sos.length < MAX_SOS_STEPS && (
+                    <div style={{ display: 'flex', gap: '6px', marginTop: '6px' }}>
+                      <input
+                        className="form-input"
+                        value={sosDraft}
+                        onChange={e => setSosDraft(e.target.value)}
+                        onKeyDown={e => { if (e.key === 'Enter') { const v = sosDraft.trim(); if (v) { setSosSteps(selectedType, [...sos, v]); setSosDraft(''); } } }}
+                        placeholder="ex. verre d’eau, respirer 2 min…"
+                        maxLength={80}
+                      />
+                      <button
+                        className="btn btn-sm btn-primary"
+                        onClick={() => { const v = sosDraft.trim(); if (v) { setSosSteps(selectedType, [...sos, v]); setSosDraft(''); } }}
+                        disabled={!sosDraft.trim()}
+                      >+</button>
+                    </div>
+                  )}
+                  <p className="urge-manage-hint">Coché dans la Grid via 🌊 SOS — volatile, ne crée aucune habitude.</p>
+                </>
+              );
+            })()}
+          </div>
           <div className="urge-form-actions">
             <button className="btn btn-primary" onClick={handleStartUrge}>
               Start Surfing 🌊
@@ -266,6 +313,7 @@ function UrgeSurfingView() {
                   {t.defaultCounterHabits && t.defaultCounterHabits.length > 0 && (
                     <span className="urge-custom-type-habits">🛡️ {t.defaultCounterHabits.map(hid => habits.find(h => h.id === hid)?.name ?? hid).join(', ')}</span>
                   )}
+                  {(() => { const sos = getSosSteps(t.id); return sos.length > 0 ? (<span className="urge-custom-type-habits">🌊 {sos.join(' · ')}</span>) : null; })()}
                   <div className="urge-custom-type-actions">
                     <button className="btn btn-sm btn-ghost" onClick={() => { setEditingTypeId(t.id); setNewTypeName(t.name); setNewTypeEmoji(t.emoji); setNewTypeColor(t.color); setNewTypeHabits(new Set(t.defaultCounterHabits ?? [])); }}>Edit</button>
                     <button className="btn btn-sm btn-ghost urge-delete-btn" onClick={() => { if (confirm(`Delete "${t.name}"?`)) deleteCustomUrgeType(t.id); }}>×</button>

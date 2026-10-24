@@ -8,6 +8,7 @@ import { useMemo, useState } from 'react';
 import type { Habit, CheckIn } from './types';
 import { computeStacks, getNextStackSuggestion } from './stacks';
 import type { StackStatus, StackStepState } from './stacks';
+import { generateInsights } from './recommendations';
 
 interface Props {
   habits: Habit[];
@@ -45,6 +46,57 @@ export function StacksView({ habits, checkIns, onSetParent }: Props) {
     [habits, checkIns],
   );
 
+  // Auto-detected links: pairs that already move together in YOUR data
+  // (stack engine + same-day correlations). One click anchors them —
+  // the suggestion vanishes once linked.
+  const autoLinks = useMemo(() => {
+    try {
+      const { recommendations } = generateInsights(habits, checkIns, new Date());
+      const seen = new Set<string>();
+      const out: { key: string; childId: string; parentId: string; text: string }[] = [];
+      for (const r of recommendations) {
+        if (r.kind === 'STACK_SUGGESTION' && r.habitIds.length >= 2) {
+          const [childId, parentId] = r.habitIds as [string, string];
+          if (seen.has(childId)) continue;
+          seen.add(childId);
+          out.push({ key: `s:${childId}+${parentId}`, childId, parentId, text: r.title });
+        } else if (r.kind === 'CORRELATION' && r.habitIds.length >= 2) {
+          const [a, b] = r.habitIds as [string, string];
+          if (seen.has(b)) continue;
+          seen.add(b);
+          out.push({ key: `c:${a}+${b}`, childId: b, parentId: a, text: r.title });
+        }
+        if (out.length >= 3) break;
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }, [habits, checkIns]);
+
+  const autoLinksBlock = autoLinks.length > 0 && onSetParent ? (
+    <div className="stack-auto-links" role="status" style={{ background: 'var(--bg-alt)', border: '1px solid var(--border)', borderRadius: 10, padding: '0.7rem 0.9rem', marginBottom: '0.9rem' }}>
+      <div style={{ fontWeight: 700, marginBottom: '0.15rem' }}>🔗 Détectés tout seuls</div>
+      <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '0.5rem' }}>
+        Ces paires avancent déjà ensemble dans tes données — ancre-les en 1 clic :
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+        {autoLinks.map((l) => (
+          <div key={l.key} style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', fontSize: '0.85rem' }}>
+            <span style={{ flex: 1 }}>{l.text}</span>
+            <button
+              className="btn btn-sm btn-primary"
+              onClick={() => onSetParent(l.childId, l.parentId, 'after')}
+              title={`Ancrer : faire la seconde juste après la première`}
+            >
+              Lier →
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  ) : null;
+
   // Which step is being relinked (by habitId), if any.
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftParent, setDraftParent] = useState('');
@@ -66,6 +118,7 @@ export function StacksView({ habits, checkIns, onSetParent }: Props) {
       <div className="stacks-container" role="region" aria-label="Habit stacks">
 
         <h2 className="stacks-title">Habit Stacks</h2>
+        {autoLinksBlock}
         {linkedChildCount > 0 ? (
           <p className="stacks-empty">
             {linkedChildCount} habit{linkedChildCount > 1 ? 's' : ''} est lié
@@ -88,6 +141,7 @@ export function StacksView({ habits, checkIns, onSetParent }: Props) {
   return (
     <div className="stacks-container" role="region" aria-label="Habit stacks">
       <h2 className="stacks-title">Habit Stacks</h2>
+      {autoLinksBlock}
       <p className="stacks-hint">
         Children are <em>blocked</em> until their parent is checked for today. Click a
         step's ✎ to relink or detach it, then Save.

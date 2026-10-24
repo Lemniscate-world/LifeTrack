@@ -84,8 +84,11 @@ describe('Empty state', () => {
 describe('Navbar', () => {
   it('renders all tabs', () => {
     render(<App />);
-    for (const tab of ['Grid', 'Statistics', 'History', 'Stacks', 'Chaos', 'Insights']) {
+    for (const tab of ['Grid', 'Statistics', 'Stacks', 'Chaos', 'Insights']) {
       expect(screen.getByText(tab)).toBeInTheDocument();
+    }
+    for (const removed of ['History', 'Gains']) {
+      expect(screen.queryByText(removed)).toBeNull();
     }
   });
 

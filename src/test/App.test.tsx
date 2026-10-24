@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { resetStore, getPreferences, updatePreferences } from '../store';
+import { resetStore, getPreferences, updatePreferences, getChaosDimensions, addChaosTrigger } from '../store';
 import App from '../App';
 
 beforeEach(() => {
@@ -303,7 +303,7 @@ describe('App component', () => {
     expect(screen.queryByText('Old')).not.toBeInTheDocument();
   });
 
-  it('archives a habit on hover and click', async () => {
+  it('archives a habit on hover and click (parked, restorable — never lost)', async () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(screen.getByText('+ Nouvelle habitude'));
@@ -315,8 +315,14 @@ describe('App component', () => {
     expect(archiveBtn).not.toBeNull();
     await user.click(archiveBtn);
 
-    // Habit should be gone (archived)
-    expect(screen.queryByText('Remove')).not.toBeInTheDocument();
+    // Habit is parked (visible, struck through) with a 1-click restore —
+    // archiving must never be a dead end.
+    expect(screen.getByText('Remove')).toBeInTheDocument();
+    expect(document.querySelector('tr.is-archived')).not.toBeNull();
+    const restoreBtn = document.querySelector('.habit-restore') as HTMLElement;
+    expect(restoreBtn).not.toBeNull();
+    await user.click(restoreBtn);
+    expect(document.querySelector('tr.is-archived')).toBeNull();
   });
 
   it('edits goal by clicking the goal number', async () => {
@@ -461,5 +467,27 @@ describe('App component', () => {
     // Right-click still works as quick -10 (37 → 27)
     await user.pointer({ keys: '[MouseRight]', target: firstDayCell });
     expect(firstDayCell.textContent).toContain('27%');
+  });
+
+  it('shows checkable principles in the grid, quiet when clean', async () => {
+    const user = userEvent.setup();
+    getChaosDimensions();
+    addChaosTrigger('energy', 'No Eggs', 30)!;
+    render(<App />);
+    await user.click(screen.getByText('+ Nouvelle habitude'));
+    await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'Read');
+    await user.click(screen.getByText('Ajouter'));
+    // Held by default → checkbox checked right in the grid.
+    const heldBox = await screen.findByRole('checkbox', { name: /Marquer No Eggs comme violé/ });
+    expect((heldBox as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByText('Principes tenus')).toBeInTheDocument();
+
+    await user.click(heldBox); // uncheck = violated
+    expect(await screen.findByText(/1 principe violé/)).toBeInTheDocument();
+    expect(document.querySelector('.principles-strip:not(.principles-clean)')).not.toBeNull();
+    expect(document.querySelector('.principles-grid-check.is-violated')).not.toBeNull();
+
+    await user.click(screen.getByRole('checkbox', { name: /Marquer No Eggs comme tenu/ })); // re-check = repaired
+    expect(await screen.findByText('Principes tenus')).toBeInTheDocument();
   });
 });

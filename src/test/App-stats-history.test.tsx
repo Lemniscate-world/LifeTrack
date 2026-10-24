@@ -53,24 +53,9 @@ describe('Stats view', () => {
   });
 });
 
-describe('History view', () => {
-  it('shows history tab active after click', async () => {
-    const user = userEvent.setup();
-    const h = addHabit('Yoga');
-    toggleCheckIn(h.id, '2026-07-01');
-    toggleCheckIn(h.id, '2026-07-02');
+describe('History view removed', () => {
+  it('no longer shows a History tab', async () => {
     render(<App />);
-    await user.click(screen.getByText('History'));
-    expect(screen.getByText('History').className).toContain('active');
-  });
-
-  it('history tab activates after click', async () => {
-    const user = userEvent.setup();
-    const h = addHabit('Meditate');
-    toggleCheckIn(h.id, '2026-07-01');
-    toggleCheckIn(h.id, '2026-07-02');
-    render(<App />);
-    await user.click(screen.getByText('History'));
-    expect(screen.getByText('History').className).toContain('active');
+    expect(screen.queryByText('History')).toBeNull();
   });
 });

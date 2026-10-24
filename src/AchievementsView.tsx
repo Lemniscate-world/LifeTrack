@@ -106,6 +106,9 @@ export default function AchievementsView() {
       urges: data.urges,
       journalEntries: data.journalEntries,
       projects: data.projects ?? [],
+      moodDays: Object.keys(data.moods ?? {}).length,
+      leversCount: (data.levers ?? []).length,
+      reflectionsAnswered: (data.reflections ?? []).filter((r) => r.status === 'answered').length,
     }),
     [data],
   );
@@ -137,6 +140,7 @@ export default function AchievementsView() {
         projects: data.projects ?? [],
         experiments: data.experiments ?? [],
         protocolsAdopted: countAdoptedProtocols(data.protocols ?? [], data.habits),
+        reflectionsAnswered: (data.reflections ?? []).filter((r) => r.status === 'answered').length,
       },
     ),
     [data, xpBreakdown.total, progress.level],
@@ -579,7 +583,7 @@ export default function AchievementsView() {
             </div>
             <div className="gamification-xp-breakdown">
               {xpBreakdown.checkIns} check-in · {xpBreakdown.goalDays} goal-day · {xpBreakdown.streakMilestones} streak ·{' '}
-              {xpBreakdown.challenges} challenge · {xpBreakdown.achievements} win XP
+              {xpBreakdown.challenges} challenge · {xpBreakdown.achievements} win · {xpBreakdown.quests} quest XP
             </div>
           </div>
         </div>

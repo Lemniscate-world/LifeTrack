@@ -25,7 +25,9 @@ export default function PrinciplesView() {
         <h2>Principes</h2>
         <p className="principles-subtitle">
           Règles que tu ne veux plus violer. Chaque principe vit dans une dimension Chaos,
-          se coche quotidiennement, et peut déclencher une routine fixe que tu composes toi-même.
+          coché = tenu : ce qui n'est pas coché chauffe le chaos. Tout se décoche chaque
+          matin — recoche ce que tu tiens. Un si-alors par principe,
+          et une routine fixe que tu composes toi-même pour réparer.
         </p>
       </div>
 
@@ -39,7 +41,7 @@ export default function PrinciplesView() {
           .slice(0, 3);
         const accent = getDimensionAccent(dim.id);
         // Surface summary (Quiet Precision): one scannable line, primary info first.
-        const activeCount = triggers.filter((t) => t.active).length;
+        const violatedCount = triggers.filter((t) => !t.active).length;
         const routineCount = triggers.reduce((sum, t) => sum + getRoutinesForTrigger(t.id).length, 0);
 
         return (
@@ -56,7 +58,7 @@ export default function PrinciplesView() {
 
             {triggers.length > 0 && (
               <p className="principles-dim-summary">
-                <strong>{activeCount}</strong> actif{activeCount !== 1 ? 's' : ''} sur {triggers.length}
+                <strong>{violatedCount}</strong> violé{violatedCount !== 1 ? 's' : ''} sur {triggers.length}
                 {routineCount > 0 && <> · {routineCount} routine{routineCount !== 1 ? 's' : ''} fixe{routineCount !== 1 ? 's' : ''}</>}
               </p>
             )}

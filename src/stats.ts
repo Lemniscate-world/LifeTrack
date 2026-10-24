@@ -262,3 +262,178 @@ export function computeWeightedScore(
   const streakBonus = Math.min(20, stats.current);
   return Math.max(0, Math.min(100, rate + streakBonus));
 }
+
+// --- Monthly goal ("Objectif" column of the habit grid) ---
+//
+// The grid's goal column is MONTHLY: `Habit.goal` is a per-month target.
+// Two units exist:
+//   'executions' (default) — sum of counts over the month ("20 séances").
+//   'days'                 — days with ≥1 completed check-in.
+// 'days' + goal 1 = "au moins 1 jour réussi par mois" (ex: no-fap).
+// When goal is 0/unset the effective goal is the number of days in the month
+// (the "every day" default shown by the grid).
+
+export type GoalUnit = 'days' | 'executions';
+
+export interface MonthlyGoalProgress {
+  year: number;
+  month: number;       // 0-based, as in Date#getMonth
+  goal: number;        // effective goal (habit.goal, or daysInMonth when unset)
+  unit: GoalUnit;
+  activeDays: number;  // distinct days with completed=true in the month
+  executions: number;  // sum of (count ?? 1) over completed check-ins
+  value: number;       // what counts against the goal (unit-dependent)
+  met: boolean;        // value >= goal
+  pct: number;         // 0-100, capped
+}
+
+export function goalUnitOf(habit: Habit): GoalUnit {
+  return habit.goalUnit === 'days' ? 'days' : 'executions';
+}
+
+/** One pass: per-month distinct completed days + executions for a habit. */
+function aggregateMonths(
+  habit: Habit,
+  checkIns: CheckIn[],
+): Map<string, { days: Set<string>; executions: number }> {
+  const byMonth = new Map<string, { days: Set<string>; executions: number }>();
+  for (const ci of checkIns) {
+    if (ci.habitId !== habit.id || !ci.completed) continue;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ci.date)) continue;
+    const monthKey = ci.date.slice(0, 7);
+    let entry = byMonth.get(monthKey);
+    if (!entry) { entry = { days: new Set(), executions: 0 }; byMonth.set(monthKey, entry); }
+    entry.days.add(ci.date);
+    entry.executions += ci.count && ci.count > 0 ? ci.count : 1;
+  }
+  return byMonth;
+}
+
+/**
+ * Progress of a habit against its monthly goal for one (year, month).
+ * Pure: reads only the habit + the check-in snapshot.
+ */
+export function computeMonthlyGoal(
+  habit: Habit,
+  checkIns: CheckIn[],
+  year: number,
+  month: number,
+): MonthlyGoalProgress {
+  const prefix = `${year}-${String(month + 1).padStart(2, '0')}-`;
+  const days = new Set<string>();
+  let executions = 0;
+  for (const ci of checkIns) {
+    if (ci.habitId !== habit.id || !ci.completed) continue;
+    if (!ci.date.startsWith(prefix)) continue;
+    days.add(ci.date);
+    executions += ci.count && ci.count > 0 ? ci.count : 1;
+  }
+  const goal = habit.goal && habit.goal > 0 ? habit.goal : new Date(year, month + 1, 0).getDate();
+  const unit = goalUnitOf(habit);
+  const value = unit === 'days' ? days.size : executions;
+  return {
+    year,
+    month,
+    goal,
+    unit,
+    activeDays: days.size,
+    executions,
+    value,
+    met: value >= goal,
+    pct: goal > 0 ? Math.min(100, Math.round((value / goal) * 100)) : 0,
+  };
+}
+
+/**
+ * Number of consecutive months (ending at `today`'s month) where the monthly
+ * goal was met. The CURRENT month is in progress: when unmet it does not
+ * break the streak (same grace as a daily streak before the day ends).
+ * Returns 0 when the habit has no completed month at all.
+ */
+export function monthlyGoalStreak(
+  habit: Habit,
+  checkIns: CheckIn[],
+  today: Date = new Date(),
+): number {
+  const byMonth = aggregateMonths(habit, checkIns);
+
+  const monthMet = (year: number, month: number): boolean => {
+    const entry = byMonth.get(`${year}-${String(month + 1).padStart(2, '0')}`);
+    if (!entry) return false;
+    const goal = habit.goal && habit.goal > 0 ? habit.goal : new Date(year, month + 1, 0).getDate();
+    const value = goalUnitOf(habit) === 'days' ? entry.days.size : entry.executions;
+    return value >= goal;
+  };
+
+  // Nothing tracked yet → nothing to count.
+  const start = trackingStart(habit, checkIns);
+  if (!start && byMonth.size === 0) return 0;
+
+  let streak = 0;
+  let year = today.getFullYear();
+  let month = today.getMonth();
+  let isCurrentMonth = true;
+  // Safety bound: 100 years of months, far beyond any real history.
+  for (let guard = 0; guard < 1200; guard++) {
+    if (start) {
+      const startMonth = start.getFullYear() * 12 + start.getMonth();
+      if (year * 12 + month < startMonth) break;
+    }
+    if (monthMet(year, month)) {
+      streak++;
+    } else if (!isCurrentMonth) {
+      break; // a fully elapsed unmet month breaks the chain
+    }
+    // else: current month unmet → grace, keep walking backward.
+    isCurrentMonth = false;
+    month--;
+    if (month < 0) { month = 11; year--; }
+  }
+  return streak;
+}
+
+export interface MonthlyGoalMonth {
+  year: number;
+  month: number;         // 0-based
+  tracked: boolean;      // false = before the habit existed (shown as '·')
+  met: boolean;
+  inProgress: boolean;   // the current month (still winnable)
+}
+
+/**
+ * Recent history of the monthly goal, most recent month first.
+ * Drives the 🌙 chip tooltip ("3 derniers mois : ✅ ✅ ❌ …") so the user can
+ * SEE the progression from the grid without opening any view.
+ */
+export function monthlyGoalHistory(
+  habit: Habit,
+  checkIns: CheckIn[],
+  count = 6,
+  today: Date = new Date(),
+): MonthlyGoalMonth[] {
+  const byMonth = aggregateMonths(habit, checkIns);
+  const start = trackingStart(habit, checkIns);
+  const startMonthIdx = start ? start.getFullYear() * 12 + start.getMonth() : null;
+
+  const out: MonthlyGoalMonth[] = [];
+  let year = today.getFullYear();
+  let month = today.getMonth();
+  for (let i = 0; i < count; i++) {
+    const monthIdx = year * 12 + month;
+    const entry = byMonth.get(`${year}-${String(month + 1).padStart(2, '0')}`);
+    const goal = habit.goal && habit.goal > 0 ? habit.goal : new Date(year, month + 1, 0).getDate();
+    const value = entry
+      ? (goalUnitOf(habit) === 'days' ? entry.days.size : entry.executions)
+      : 0;
+    out.push({
+      year,
+      month,
+      tracked: startMonthIdx === null ? value > 0 : monthIdx >= startMonthIdx,
+      met: value >= goal,
+      inProgress: i === 0,
+    });
+    month--;
+    if (month < 0) { month = 11; year--; }
+  }
+  return out;
+}

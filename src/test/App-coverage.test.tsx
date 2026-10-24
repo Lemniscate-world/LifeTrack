@@ -149,17 +149,10 @@ describe('Stats view table', () => {
   });
 });
 
-describe('History view', () => {
-  it('shows history with check-in data', async () => {
-    const user = userEvent.setup();
-    const h = addHabit('Swim');
-    const today = new Date().toISOString().slice(0, 10);
-    toggleCheckIn(h.id, today);
+describe('History view removed', () => {
+  it('no longer shows a History tab', async () => {
     render(<App />);
-    await user.click(screen.getByText('History'));
-    // History should render the habit name (appears in grid nav + history view)
-    const swimTexts = screen.getAllByText(/Swim/);
-    expect(swimTexts.length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText('History')).toBeNull();
   });
 });
 
@@ -230,7 +223,7 @@ describe('All views accessible after adding habits', () => {
     await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'Test');
     await user.click(screen.getByText('Ajouter'));
 
-    const tabs = ['Grid', 'Statistics', 'History', 'Stacks', 'Chaos', 'Insights'];
+    const tabs = ['Grid', 'Statistics', 'Stacks', 'Chaos', 'Insights'];
     for (const t of tabs) {
       // click the tab button (use role=tab)
       const btns = screen.getAllByRole('tab', { name: new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) });

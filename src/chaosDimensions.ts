@@ -9,6 +9,7 @@ export const DIMENSION_COLORS: Record<string, string> = {
   energy: '#06b6d4',
   startup: '#6366f1',
   selfesteem: '#84cc16',
+  desire: '#f43f5e',
 };
 
 export function getDimensionAccent(dimensionId: string): string {

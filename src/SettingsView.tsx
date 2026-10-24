@@ -249,6 +249,21 @@ export default function SettingsView({
                 ))}
               </div>
             </div>
+            <div className="settings-row">
+              <span>Archivage auto des fantômes (60j+ d’âge, 45j+ sans coche — toujours restaurable)</span>
+              <label className="mantra-toggle">
+                <input
+                  type="checkbox"
+                  checked={aiPrefs.autoArchiveGhosts !== false}
+                  onChange={(e) => {
+                    const next = { ...aiPrefs, autoArchiveGhosts: e.target.checked };
+                    setAiPrefs(next);
+                    updatePreferences(next);
+                  }}
+                />
+                <span className="mantra-toggle-slider" />
+              </label>
+            </div>
           </div>
         </div>
       )}
@@ -482,6 +497,20 @@ export default function SettingsView({
                 onChange={(e) => handleMantraSetting('morningTime', e.target.value)}
               />
             </div>
+            <div className="settings-row">
+              <span>🛡️ Principes à tenir</span>
+              <label className="mantra-toggle">
+                <input
+                  type="checkbox"
+                  checked={aiPrefs.principleMorningReminder !== false}
+                  onChange={(e) => {
+                    updatePreferences({ principleMorningReminder: e.target.checked });
+                    setAiPrefs({ ...aiPrefs, principleMorningReminder: e.target.checked });
+                  }}
+                />
+                <span className="mantra-toggle-slider" />
+              </label>
+            </div>
           </div>
 
           <div className="settings-group">
@@ -505,6 +534,20 @@ export default function SettingsView({
                 value={mantraSettings.eveningTime}
                 onChange={(e) => handleMantraSetting('eveningTime', e.target.value)}
               />
+            </div>
+            <div className="settings-row">
+              <span>🌙 Principes violés</span>
+              <label className="mantra-toggle">
+                <input
+                  type="checkbox"
+                  checked={aiPrefs.principleEveningReminder !== false}
+                  onChange={(e) => {
+                    updatePreferences({ principleEveningReminder: e.target.checked });
+                    setAiPrefs({ ...aiPrefs, principleEveningReminder: e.target.checked });
+                  }}
+                />
+                <span className="mantra-toggle-slider" />
+              </label>
             </div>
           </div>
 

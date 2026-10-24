@@ -8,6 +8,9 @@ import {
   getChaosDimensions,
   getCheckIn,
   toggleCheckIn,
+  addChaosBoost,
+  toggleChaosBoost,
+  deleteChaosBoost,
 } from './store';
 
 function todayIso(): string {
@@ -25,6 +28,8 @@ import PrincipleTriggersPanel from './components/PrincipleTriggersPanel';
 
 export default function ChaosView() {
   const [tick, setTick] = useState(0);
+  const [boostFormDim, setBoostFormDim] = useState<string | null>(null);
+  const [boostDrafts, setBoostDrafts] = useState<Record<string, { label: string; relief: number }>>({});
   useEffect(() => {
     const unsub = subscribe(() => setTick((t) => t + 1));
     return unsub;
@@ -114,13 +119,13 @@ export default function ChaosView() {
           const triggeredCount = dim.habits.filter((h) => h.triggered).length;
           const rawDim = rawDimensions.find((d) => d.id === dim.id);
           const triggers = rawDim?.triggers ?? [];
-          const activePrinciples = triggers.filter((t) => t.active).length;
+          const violatedPrinciples = triggers.filter((t) => !t.active).length;
           const accent = getDimensionAccent(dim.id);
 
           return (
             <div
               key={dim.id}
-              className={`chaos-card ${dim.habits.length === 0 ? 'empty' : ''}`}
+              className={`chaos-card ${dim.habits.length === 0 && dim.principles.length === 0 ? 'empty' : ''}`}
               style={{ '--dim-accent': accent } as CSSProperties}
             >
               <div className="chaos-card-header">
@@ -133,14 +138,16 @@ export default function ChaosView() {
               <div className="chaos-bar">
                 <div className="chaos-bar-fill" style={{ width: `${dim.pct}%` }} />
               </div>
-              {dim.habits.length === 0 ? (
+              {dim.habits.length === 0 && dim.principles.length === 0 ? (
                 <span className="chaos-empty-dim">Aucune habitude liée</span>
               ) : (
                 <>
                   <div className="chaos-dim-summary">
-                    {triggeredCount === 0
-                      ? `${dim.habits.length} sur la bonne voie`
-                      : `${triggeredCount} / ${dim.habits.length} en chaos`}
+                    {dim.habits.length === 0
+                      ? `${dim.principles.length} principe${dim.principles.length > 1 ? 's' : ''} violé${dim.principles.length > 1 ? 's' : ''} · +${dim.principlePct}%`
+                      : triggeredCount === 0
+                        ? `${dim.habits.length} sur la bonne voie${dim.principlePct > 0 ? ` · +${dim.principlePct}% principes violés` : ''}`
+                        : `${triggeredCount} / ${dim.habits.length} en chaos${dim.principlePct > 0 ? ` · +${dim.principlePct}% principes violés` : ''}`}
                   </div>
                   <div className="chaos-habits">
                     {dim.habits.map((h) => (
@@ -198,27 +205,161 @@ export default function ChaosView() {
                 </>
               )}
 
-              <details className="chaos-principles-fold">
-                <summary className="chaos-principles-summary">
+              <div className="chaos-principles">
+                <div className="chaos-principles-summary">
                   <span className="chaos-principles-summary-title">Principes</span>
                   <span className="chaos-principles-summary-meta">
                     {triggers.length} règle{triggers.length !== 1 ? 's' : ''}
-                    {activePrinciples > 0 ? ` · ${activePrinciples} actif${activePrinciples > 1 ? 's' : ''}` : ''}
+                    {violatedPrinciples > 0 ? ` · ${violatedPrinciples} violé${violatedPrinciples > 1 ? 's' : ''}` : ''}
                   </span>
-                </summary>
-                <div className="chaos-principles-body">
-                  <p className="chaos-principles-hint">Coche chaque jour si le principe est violé — impact manuel sur le chaos.</p>
-                  <PrincipleTriggersPanel
-                    dimensionId={dim.id}
-                    triggers={triggers}
-                    habits={habits}
-                    accent={accent}
-                    variant="compact"
-                    addPlaceholder="Nouveau principe pour cette dimension"
-                    addButtonLabel="+ Ajouter"
-                  />
                 </div>
-              </details>
+                {triggers.length > 0 && (
+                  <p className="chaos-principles-hint">Coché = tenu. Tout se décoche chaque matin — recoche ce que tu tiens.</p>
+                )}
+                <PrincipleTriggersPanel
+                  dimensionId={dim.id}
+                  triggers={triggers}
+                  habits={habits}
+                  accent={accent}
+                  variant="compact"
+                  addPlaceholder="Nouveau principe pour cette dimension"
+                  addButtonLabel="+ Ajouter"
+                />
+              </div>
+
+              <div className="chaos-boosts">
+                <div className="chaos-principles-summary">
+                  <span className="chaos-principles-summary-title">Boosts</span>
+                  <span className="chaos-principles-summary-meta">
+                    {dim.boosts.length === 0 && dim.reliefPct === 0
+                      ? 'action unique, effet −% 7 jours'
+                      : `${dim.boosts.length} à faire${dim.reliefPct > 0 ? ` · −${dim.reliefPct}% actif` : ''}`}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => setBoostFormDim(boostFormDim === dim.id ? null : dim.id)}
+                    title="Ajouter une action unique qui fera baisser cette dimension"
+                    aria-label={`Ajouter un boost pour ${dim.name}`}
+                  >
+                    {boostFormDim === dim.id ? 'Fermer' : '+ Boost'}
+                  </button>
+                </div>
+                {dim.activeReliefs.length > 0 && (
+                  <p className="chaos-boost-relief" title="Soulagement actif — s'estompe après 7 jours">
+                    −{dim.reliefPct}% · {dim.activeReliefs.map((b) => b.label).join(' · ')}
+                  </p>
+                )}
+                {dim.boosts.length > 0 && (
+                  <ul className="chaos-boost-list">
+                    {dim.boosts.map((b) => (
+                      <li key={b.id} className="chaos-boost-item">
+                        <button
+                          type="button"
+                          className="chaos-boost-check"
+                          onClick={() => toggleChaosBoost(b.id)}
+                          title={`Marquer comme fait — −${b.relief}% pendant 7 jours`}
+                          aria-label={`Marquer ${b.label} comme fait`}
+                        >
+                          ○
+                        </button>
+                        <span className="chaos-boost-label">{b.label}</span>
+                        <span className="chaos-boost-tag">−{b.relief}%</span>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          onClick={() => deleteChaosBoost(b.id)}
+                          title="Supprimer ce boost"
+                          aria-label={`Supprimer ${b.label}`}
+                        >
+                          ×
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {dim.pastBoosts.length > 0 && (
+                  <details className="chaos-boost-past">
+                    <summary className="chaos-boost-past-label">
+                      Faits ({dim.pastBoosts.length}) — refaire sans réécrire
+                    </summary>
+                    <ul className="chaos-boost-list">
+                      {dim.pastBoosts.map((b) => (
+                        <li key={b.id} className="chaos-boost-item is-past">
+                          <span className="chaos-boost-label">{b.label}</span>
+                          <span className="chaos-boost-tag">−{b.relief}%</span>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            onClick={() => toggleChaosBoost(b.id)}
+                            title={`Refaire — remet en attente, −${b.relief}% au prochain cochage`}
+                            aria-label={`Refaire ${b.label}`}
+                          >
+                            ↻ Refaire
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            onClick={() => deleteChaosBoost(b.id)}
+                            title="Supprimer définitivement"
+                            aria-label={`Supprimer ${b.label}`}
+                          >
+                            ×
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+                {boostFormDim === dim.id && (
+                  <div className="chaos-boost-add">
+                    <input
+                      type="text"
+                      placeholder="Action unique (ex. acheter une veste)"
+                      value={boostDrafts[dim.id]?.label ?? ''}
+                      autoFocus
+                      maxLength={120}
+                      onChange={(e) => setBoostDrafts((d) => ({ ...d, [dim.id]: { label: e.target.value, relief: d[dim.id]?.relief ?? 15 } }))}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          const draft = boostDrafts[dim.id];
+                          if (draft?.label.trim() && addChaosBoost(dim.id, draft.label, draft.relief)) {
+                            setBoostDrafts((d) => ({ ...d, [dim.id]: { label: '', relief: 15 } }));
+                            setBoostFormDim(null);
+                          }
+                        }
+                        if (e.key === 'Escape') setBoostFormDim(null);
+                      }}
+                      aria-label={`Nouveau boost pour ${dim.name}`}
+                    />
+                    <div className="principles-panel-weight-field">
+                      <input
+                        type="number"
+                        min={1}
+                        max={100}
+                        value={boostDrafts[dim.id]?.relief ?? 15}
+                        onChange={(e) => setBoostDrafts((d) => ({ ...d, [dim.id]: { label: d[dim.id]?.label ?? '', relief: parseInt(e.target.value, 10) || 0 } }))}
+                        aria-label="Soulagement en pourcentage"
+                      />
+                      <span>%</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => {
+                        const draft = boostDrafts[dim.id];
+                        if (!draft?.label.trim()) return;
+                        if (addChaosBoost(dim.id, draft.label, draft.relief)) {
+                          setBoostDrafts((d) => ({ ...d, [dim.id]: { label: '', relief: 15 } }));
+                          setBoostFormDim(null);
+                        }
+                      }}
+                    >
+                      + Ajouter
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           );
         })}
