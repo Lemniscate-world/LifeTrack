@@ -86,6 +86,8 @@ describe('emotional + routine persistence through sanitize', () => {
       challenges: [],
       personas: [],
       levers: [],
+      supplements: [],
+      supplementLogs: [],
       patternTracks: [],
       reflections: [],
       psychoHistory: [],
@@ -97,6 +99,7 @@ describe('emotional + routine persistence through sanitize', () => {
       obsidianNotes: [],
       missions: [],
       routines: [{ id: 'r-1', triggerId: 't-1', name: 'R', steps: [], createdAt: '2026-09-04T00:00:00.000Z' }],
+      chaosBoosts: [{ id: 'b-1', dimensionId: 'selfesteem', label: 'Veste', relief: 15, createdAt: '2026-09-04T00:00:00.000Z' }],
       emotionalEvents: [{
         id: 'ev-1', title: 'E', situation: 's', emotions: ['Peur'], createdAt: '2026-09-04T00:00:00.000Z',
         plans: [
@@ -118,6 +121,7 @@ describe('emotional + routine persistence through sanitize', () => {
     expect(plans[0]!.steps).toEqual([{ id: 's-1', label: 'step', done: true }]);
     expect((data.emotionalChecks ?? []).map((c) => c.id)).toEqual(['c-1']);
     expect((data.routines ?? []).map((r) => r.id)).toEqual(['r-1']);
+    expect((data.chaosBoosts ?? []).map((b) => b.id)).toEqual(['b-1']);
     expect(data.moods['2026-09-04']).toBe('okay');
     expect(data.dismissedRecs).toEqual(['x']);
     expect(data.habits.map((h) => h.id)).toEqual(['h-1']);

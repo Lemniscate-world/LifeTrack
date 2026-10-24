@@ -20,15 +20,23 @@ beforeEach(() => {
   resetStore();
 });
 
+function dayKeyAgo(ago: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() - ago);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 function seedShock() {
   const ev = addEmotionalEvent({
     title: 'Choc test',
     situation: 'rejet brutal',
     emotions: ['Honte', 'Colère'],
   });
-  upsertEmotionalCheck(ev.id, '2026-09-04', 9, 'je me sens nul', { Honte: 9, Colère: 7 }, ['Honte']);
-  upsertEmotionalCheck(ev.id, '2026-09-05', 8, undefined, { Honte: 8, Colère: 7 });
-  upsertEmotionalCheck(ev.id, '2026-09-06', 6, 'marche', { Honte: 6, Colère: 5 }, ['Honte']);
+  // Relative dates: the per-emotion bars render on a 30-day strip ending today,
+  // so fixed dates drift out of the window as time passes (broke on 2026-10).
+  upsertEmotionalCheck(ev.id, dayKeyAgo(3), 9, 'je me sens nul', { Honte: 9, Colère: 7 }, ['Honte']);
+  upsertEmotionalCheck(ev.id, dayKeyAgo(2), 8, undefined, { Honte: 8, Colère: 7 });
+  upsertEmotionalCheck(ev.id, dayKeyAgo(1), 6, 'marche', { Honte: 6, Colère: 5 }, ['Honte']);
   return ev;
 }
 
@@ -78,7 +86,7 @@ describe('Emotion focus tabs', () => {
     fireEvent.click(screen.getByRole('tab', { name: /Colère/ }));
     const bars = container.querySelectorAll('.emotional-bars.per-emotion .emotional-bar-wrap');
     expect(bars.length).toBeGreaterThan(0);
-    // 2026-09-05 has no Colère-tagged note but HAS a Colère intensity → filled.
+    // day-2 has no Colère-tagged note but HAS a Colère intensity → filled.
     const withFill = container.querySelectorAll('.emotional-bars.per-emotion .per-emotion-fill');
     expect(withFill.length).toBeGreaterThan(0);
   });

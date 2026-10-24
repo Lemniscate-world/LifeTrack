@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import { useState, useMemo } from 'react';
 import { EMOTIONS_LIST, type EmotionalEvent } from './types';
 import { forecastEmotion, findHelpfulNotes, learnedHalfLives, compareEmotionalEvents, capacityTrendByEmotion, fitPerEmotion, perEmotionSeries, temporalPatterns, buildTherapistReport, checkStreak, buildEmotionalMemory, detectEmotionsFromText, parseActionPlan, suggestCoping, type TemporalPattern } from './emotionForecast';
 import type { EmotionForecast } from './emotionForecast';
@@ -8,7 +8,6 @@ import {
   getMoods,
   getPreferences,
   addEmotionalEvent,
-  addJournalEntry,
   updateEmotionalEvent,
   deleteEmotionalEvent,
   upsertEmotionalCheck,
@@ -20,10 +19,6 @@ import { todayKey, toDateKey } from './dates';
 // Local civil date (never UTC): a check at 00:30 belongs to the new day.
 // The old UTC version silently filed night check-ins under yesterday.
 function todayIso(): string { return todayKey(); }
-
-// Same-day Q&R cache: reopening an event reuses the answer instead of
-// burning another AI call. Invalidated when the checks change.
-const aiQACache = new Map<string, { day: string; checksKey: string; qa: { question: string; recommendation: string } }>();
 
 function downloadBlobLocal(content: string, filename: string): void {
   try {
@@ -327,133 +322,6 @@ function EventDetail({ event, onClose }: { event: EmotionalEvent; onClose: () =>
   // Emotion tags for the daily note being written (sticky across checks).
   const [noteEmoTags, setNoteEmoTags] = useState<string[]>([]);
   const effEmo: Record<string, number> = emoIntensities;
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiQA, setAiQA] = useState<{ question: string; recommendation: string } | null>(null);
-  const [aiError, setAiError] = useState<string | null>(null);
-
-  // Latest-inputs ref: the stable callback below always prompts from FRESH
-  // data (checks, forecast, coping…) with no TDZ and no stale closure.
-  // The sync effect lives after the memos (no lexical TDZ) and runs before
-  // the auto-run effect by declaration order.
-  const qaInputsRef = useRef<{
-    event: EmotionalEvent;
-    checks: ReturnType<typeof getEmotionalChecks>;
-    checksKey: string;
-    today: string;
-    helpfulNotes: ReturnType<typeof findHelpfulNotes>;
-    copingTracks: ReturnType<typeof suggestCoping>;
-    perEmotionFits: ReturnType<typeof fitPerEmotion>;
-    forecast: EmotionForecast | null;
-    focusEmotion: string | null;
-  } | null>(null);
-  // Stable identity so the auto-run effect tracks it and the React Compiler
-  // preserves every manual memo in this component.
-  const handleAskAi = useCallback(async (force = false) => {
-    const live = qaInputsRef.current;
-    if (aiLoading || !live) return;
-    const { event, checks, checksKey, today, helpfulNotes, copingTracks, perEmotionFits, forecast, focusEmotion } = live;
-    // Same-day cache: reopening the event doesn't burn another API call.
-    const cached = aiQACache.get(event.id);
-    if (!force && cached && cached.day === today && cached.checksKey === checksKey) {
-      setAiQA(cached.qa);
-      return;
-    }
-    setAiLoading(true);
-    setAiError(null);
-    try {
-      const recent = checks.slice(-7).map((c) => `${c.date}: ${c.intensity}/10${c.note ? ` (${c.note})` : ''}`).join('\n');
-      const memory = buildEmotionalMemory(
-        getEmotionalEvents().map((e) => ({
-          id: e.id,
-          title: e.title,
-          emotions: e.emotions as string[],
-          createdAt: e.createdAt,
-          archived: e.archived,
-          notes: e.notes,
-          checks: getEmotionalChecks(e.id).map((c) => ({ date: c.date, intensity: c.intensity, note: c.note })),
-        })),
-        event.id,
-      );
-      // Everything the user wrote, so the answer actually frames THEIR notes.
-      const userNotes = (event.notes ?? '').trim();
-      const plansTxt = (event.plans ?? [])
-        .map((p) => `- ${p.title} (${p.steps.filter((s) => s.done).length}/${p.steps.length} étapes)${p.sourceNote ? ` — issu de : « ${p.sourceNote} »` : ''}`)
-        .join('\n');
-      const helpfulTxt = helpfulNotes
-        .map((h) => `- ${h.date} : « ${h.note} » (−${h.drop} pts ensuite)${h.copingTags.length ? ` [${h.copingTags.join(', ')}]` : ''}`)
-        .join('\n');
-      const copingTxt = copingTracks.map((c) => `- ${c.track} : ${c.detail}`).join('\n');
-      const perEmoTxt = perEmotionFits
-        .map((p) => `- ${p.emotion} : demi-vie ≈${p.halfLifeDays !== null ? p.halfLifeDays.toFixed(1) : '?'} j${p.daysRemaining !== null ? `, ≈${p.daysRemaining} j restants` : ''}`)
-        .join('\n');
-      const forecastTxt = forecast && forecast.daysRemaining !== null
-        ? `Estimation : ≈${forecast.daysRemaining} j restants (fourchette ${forecast.loDays}–${forecast.hiDays}), confiance ${forecast.confidence}${forecast.rumination ? ', MODE RUMINATION (traîne lente + micro-pics normaux)' : ''}${forecast.relapsed ? ', rebond récent' : ''}.`
-        : '';
-      const content =
-        `Événement émotionnel « ${event.title} » : ${event.situation}\n` +
-        `Émotions associées : ${event.emotions.join(', ')}\n` +
-        (focusEmotion ? `FOCUS DEMANDÉ : analyse centrée sur « ${focusEmotion} » — question et recommandation taillées pour elle en priorité.\n` : '') +
-        `Derniers relevés d'intensité :\n${recent || '(aucun relevé)'}\n` +
-        (userNotes ? `NOTES DE L'UTILISATEUR (à cadrer en priorité) :\n${userNotes}\n` : '') +
-        (plansTxt ? `PLANS D'ACTION EN COURS :\n${plansTxt}\n` : '') +
-        (helpfulTxt ? `CE QUI A DÉJÀ FAIT BAISSER (corrélation locale) :\n${helpfulTxt}\n` : '') +
-        (copingTxt ? `PISTES DE COPING ADAPTÉES :\n${copingTxt}\n` : '') +
-        (perEmoTxt ? `DYNAMIQUE PAR ÉMOTION :\n${perEmoTxt}\n` : '') +
-        (forecastTxt ? `${forecastTxt}\n` : '') +
-        (memory ? `\n${memory}\n` : '') +
-        `En t'appuyant D'ABORD sur les notes, plans et baisses observées ci-dessus (cite-les explicitement), ` +
-        `puis sur les épisodes passés (ce qui avait aidé, les demi-vies apprises), ` +
-        `réponds en JSON strict avec exactement ces deux clés : ` +
-        `"question" (une seule question percutante, en français, qui aide à voir l'événement sous un angle nouveau, max 2 phrases) et ` +
-        `"recommendation" (2 à 3 actions concrètes et courtes, en français, adaptées à ces émotions — réutilise ce qui avait marché avant si pertinent).`;
-      const isTauriEnv = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-      if (!isTauriEnv) throw new Error('no-tauri');
-      const { invoke } = await import('@tauri-apps/api/core');
-      const prefs = getPreferences();
-      const raw = await invoke<string>('journal_analyze', {
-        content,
-        personality: 'psychologist',
-        summaryJson: '',
-        model: prefs.aiModel || null,
-        provider: prefs.aiProvider || 'auto',
-        apiKey: prefs.aiApiKey || '',
-      });
-      const parsed = JSON.parse(raw);
-      const question = typeof parsed?.question === 'string' ? parsed.question.trim() : '';
-      const recommendation = typeof parsed?.recommendation === 'string' ? parsed.recommendation.trim() : '';
-      if (!question && !recommendation) throw new Error('bad-shape');
-      const qa = { question, recommendation };
-      aiQACache.set(event.id, { day: today, checksKey, qa });
-      setAiQA(qa);
-    } catch {
-      // Fallback hors-ligne : réflexion locale, jamais de mur vide.
-      try {
-        const fallback = localReflection(
-          `Événement « ${event.title} » (${event.emotions.join(', ')}) : ${event.situation}` +
-          (event.notes ? ` Notes : ${event.notes}` : ''),
-          'psychologist',
-        );
-        setAiQA({ question: fallback, recommendation: '' });
-      } catch {
-        setAiError("IA indisponible (hors-ligne et aucun fournisseur configuré dans Réglages → IA).");
-      }
-    } finally {
-      setAiLoading(false);
-    }
-  }, [aiLoading, setAiQA, setAiError, setAiLoading]);
-
-  const handleSaveAiToJournal = () => {
-    if (!aiQA) return;
-    try {
-      addJournalEntry(
-        `Événement « ${event.title} » — question IA : ${aiQA.question}${aiQA.recommendation ? `\nRecommandation IA : ${aiQA.recommendation}` : ''}`,
-        'psychologist',
-        '',
-        { habitIds: [] },
-        { local: true },
-      );
-    } catch { /* best-effort */ }
-  };
 
   const [planLoading, setPlanLoading] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
@@ -697,21 +565,6 @@ function EventDetail({ event, onClose }: { event: EmotionalEvent; onClose: () =>
       return suggestCoping(emotionKey.split('|').filter(Boolean));
     } catch { return []; }
   }, [emotionKey]);
-
-  // Sync latest inputs for the stable Q&R callback (placed after the memos
-  // so there is no use-before-declare). Runs before the auto-run below.
-  useEffect(() => {
-    qaInputsRef.current = { event, checks, checksKey, today, helpfulNotes, copingTracks, perEmotionFits, forecast, focusEmotion };
-  });
-  // Auto-run the Q&R on open (no mandatory button): the answer appears by
-  // itself, fresh when the checks changed, cached otherwise. The component
-  // is keyed by event id so the guard fires once per opened event.
-  const aiAutoRan = useRef(false);
-  useEffect(() => {
-    if (aiAutoRan.current) return;
-    aiAutoRan.current = true;
-    void handleAskAi(false);
-  }, [handleAskAi]);
 
   const handleExportTherapist = () => {
     try {
@@ -1079,25 +932,6 @@ function EventDetail({ event, onClose }: { event: EmotionalEvent; onClose: () =>
           </ul>
         </div>
       )}
-
-      <div className="emotional-ai">
-        <h4>🤖 Question & recommandation IA</h4>
-        <p className="emotional-ai-hint">Générée automatiquement à l'ouverture, cadrée sur tes notes — pas sur du générique. Modèle raisonnant quand disponible, sinon réflexion locale.</p>
-        {aiLoading && !aiQA && <p className="emotional-ai-loading">Réflexion en cours…</p>}
-        {aiError && <p className="emotional-ai-error">{aiError}</p>}
-        {aiQA && (
-          <div className="emotional-ai-result">
-            {aiQA.question && <p className="emotional-ai-question">❓ {aiQA.question}</p>}
-            {aiQA.recommendation && <p className="emotional-ai-reco">💡 {aiQA.recommendation}</p>}
-            <div className="emotional-ai-actions">
-              <button className="btn btn-sm btn-ghost" onClick={handleSaveAiToJournal}>→ Journal</button>
-              <button className="btn btn-sm btn-ghost" onClick={() => { setAiQA(null); void handleAskAi(true); }} disabled={aiLoading}>
-                {aiLoading ? 'Réflexion en cours…' : '↻ Reposer une question'}
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
 
       {compareCandidates.length > 0 && (
         <div className="emotional-compare">
