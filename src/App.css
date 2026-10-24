@@ -720,6 +720,38 @@ body {
   color: var(--text);
 }
 
+/* Monthly goal unit toggle (jours / fois) — "1 jour de no-fap par mois" */
+.goal-unit-toggle {
+  display: block;
+  margin: 1px auto 0;
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.goal-unit-toggle:hover {
+  background: var(--bg-alt);
+  color: var(--text);
+}
+
+/* Consecutive months with the monthly goal met (🌙 streak) */
+.goal-monthly-streak {
+  display: inline-block;
+  margin: 1px 0 0;
+  padding: 0 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  background: var(--bg-alt);
+  border-radius: 4px;
+}
+
 
 
 .achieved-number {
@@ -2460,6 +2492,160 @@ body {
   font-style: italic;
 }
 
+/* Grid quick-SOS popover (volatile checklist, hors Grid) */
+.urge-quick-sos {
+  position: relative;
+  display: inline-flex;
+}
+
+.urge-quick-pop {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 300px;
+  max-height: 420px;
+  overflow-y: auto;
+  background: var(--bg-alt, var(--bg));
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+  padding: 12px;
+  z-index: 60;
+}
+
+.urge-quick-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  margin-bottom: 8px;
+}
+
+.urge-quick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.urge-quick-type {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.urge-quick-type:hover {
+  border-color: var(--primary);
+}
+
+.urge-quick-count {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.urge-quick-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.urge-quick-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.urge-quick-progress {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+
+.urge-quick-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.urge-quick-step {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 13px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+  background: var(--bg);
+}
+
+.urge-quick-step.done span {
+  text-decoration: line-through;
+  opacity: 0.65;
+}
+
+.urge-quick-empty {
+  font-size: 13px;
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.urge-quick-edit {
+  border-top: 1px dashed var(--border);
+  padding-top: 8px;
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.urge-quick-edit-row {
+  display: flex;
+  gap: 6px;
+}
+
+.urge-quick-edit-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.urge-quick-edit-chip {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 3px 8px;
+  background: var(--bg);
+}
+
+.urge-quick-edit-chip button {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  color: var(--text-muted);
+}
+
+.urge-quick-actions {
+  display: flex;
+  gap: 8px;
+}
+
 /* ============ DAY CELLS ============ */
 .col-day {
   cursor: pointer;
@@ -4197,6 +4383,80 @@ details.compassion-break > summary.compassion-title {
 .storage-banner-icon {
   font-size: 18px;
 }
+/* Principles strip: one-line violated-principles alert above the grid. */
+.principles-strip {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  background: color-mix(in srgb, #f59e0b 8%, var(--bg));
+  border: 1px solid color-mix(in srgb, #f59e0b 35%, var(--border));
+}
+/* Clean day: same strip, quiet green whisper instead of amber alert. */
+.principles-strip.principles-clean {
+  background: color-mix(in srgb, #10b981 6%, var(--bg));
+  border: 1px solid color-mix(in srgb, #10b981 25%, var(--border));
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  padding-top: 0.3rem;
+  padding-bottom: 0.3rem;
+}
+.principles-strip-icon {
+  font-size: 16px;
+}
+/* Principles grid checks: same checkbox gestures as habit cells.
+   Compact single-line strip — never wraps, never eats the grid height. */
+.principles-grid-checks {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none; /* Firefox */
+  -ms-overflow-style: none; /* IE/legacy */
+}
+.principles-grid-checks::-webkit-scrollbar {
+  display: none; /* Chrome/Safari/Edge */
+}
+.principles-grid-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-alt);
+  font-size: 0.72rem;
+  line-height: 1.5;
+  cursor: pointer;
+  user-select: none;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.principles-grid-check span {
+  max-width: 104px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.principles-grid-check input {
+  accent-color: var(--primary);
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  cursor: pointer;
+}
+.principles-grid-check.is-held {
+  border-color: color-mix(in srgb, #10b981 45%, var(--border));
+  background: color-mix(in srgb, #10b981 10%, var(--bg-alt));
+}
+.principles-grid-check.is-violated {
+  border-color: color-mix(in srgb, #ef4444 50%, var(--border));
+  background: color-mix(in srgb, #ef4444 10%, var(--bg-alt));
+}
+.principles-grid-check.is-violated span {
+  text-decoration: line-through;
+  opacity: 0.85;
+}
 .compassion-break + .compassion-break {
   margin-top: 10px;
   padding-top: 10px;
@@ -5044,6 +5304,89 @@ details.compassion-break > summary.compassion-title {
   line-height: 1.5;
   color: var(--text-muted);
   margin: 0 0 10px 0;
+}
+
+.chaos-boosts {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed color-mix(in srgb, var(--border) 70%, transparent);
+}
+.chaos-boost-relief {
+  font-size: 12px;
+  font-weight: 600;
+  color: #16a34a;
+  margin: 6px 0;
+}
+.dark .chaos-boost-relief { color: #4ade80; }
+.chaos-boost-list {
+  margin: 6px 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.chaos-boost-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.chaos-boost-item.is-past .chaos-boost-label {
+  color: var(--text-muted);
+}
+.chaos-boost-past {
+  margin-top: 6px;
+}
+.chaos-boost-past-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.chaos-boost-check {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  line-height: 1;
+}
+.chaos-boost-check:hover { border-color: var(--primary); color: var(--primary); }
+.chaos-boost-label { flex: 1; color: var(--text-secondary); }
+.chaos-boost-tag {
+  font-size: 11px;
+  font-weight: 600;
+  font-family: ui-monospace, monospace;
+  color: #16a34a;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 2px 7px;
+  border-radius: 20px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dark .chaos-boost-tag { color: #4ade80; }
+.chaos-boost-add {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+  align-items: center;
+}
+.chaos-boost-add input[type="text"] {
+  flex: 1;
+  min-width: 120px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+  background: var(--bg);
+  font-size: 13px;
+  color: var(--text);
 }
 
 /* ============ ACHIEVEMENTS ============ */
@@ -10996,6 +11339,101 @@ details.compassion-break > summary.compassion-title {
 .emotional-ai-result { background: var(--bg-alt); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
 .emotional-ai-question { font-size: 13px; font-weight: 600; margin: 0 0 6px 0; }
 .emotional-ai-reco { font-size: 12.5px; margin: 0 0 8px 0; white-space: pre-line; }
+
+/* --- Supplements (v0.6.3) --- */
+.supp-section { max-width: 760px; margin: 0 auto; padding: 20px 16px 40px; }
+.supp-header { margin-bottom: 14px; }
+.supp-header h3 { margin: 0 0 4px; font-size: 17px; }
+.supp-subtitle { font-size: 12.5px; color: var(--text-muted); }
+.supp-form { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.supp-input {
+  flex: 2 1 220px; min-width: 0; padding: 8px 10px;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg); color: var(--text); font-size: 13px;
+}
+.supp-input-sm { flex: 1 1 150px; }
+.supp-input:focus { outline: none; border-color: var(--primary); }
+.supp-add-btn {
+  padding: 8px 14px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--primary); color: #fff; font-size: 13px; cursor: pointer;
+}
+.supp-add-btn:hover { filter: brightness(1.08); }
+.supp-empty {
+  padding: 16px; border: 1px dashed var(--border); border-radius: 10px;
+  font-size: 13px; color: var(--text-muted); text-align: center;
+}
+.supp-cards { display: flex; flex-direction: column; gap: 12px; }
+.supp-card {
+  padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px;
+  background: var(--card-bg, var(--bg));
+  box-shadow: inset 2px 0 0 0 var(--accent, #8b5cf6);
+}
+.supp-card.taken-today { box-shadow: inset 2px 0 0 0 var(--positive, #22c55e); }
+.supp-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.supp-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.supp-title strong { font-size: 14px; }
+.supp-dose { font-size: 12px; color: var(--text-muted); }
+.supp-card-actions { display: flex; align-items: center; gap: 6px; }
+.supp-today-btn {
+  padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg); color: var(--text); font-size: 12px; cursor: pointer;
+}
+.supp-today-btn.active { background: var(--positive, #22c55e); border-color: var(--positive, #22c55e); color: #fff; }
+.supp-mini-btn {
+  padding: 4px 8px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg); color: var(--text); font-size: 12px; cursor: pointer;
+}
+.supp-mini-btn.danger:hover { border-color: var(--negative, #dc2626); color: var(--negative, #dc2626); }
+.supp-strip { display: flex; gap: 3px; flex-wrap: wrap; margin: 10px 0; }
+.supp-dot {
+  width: 10px; height: 10px; border-radius: 50%;
+  border: 1px solid var(--border); background: transparent;
+}
+.supp-dot.on { background: var(--positive, #22c55e); border-color: var(--positive, #22c55e); }
+.supp-report { display: flex; flex-direction: column; gap: 6px; }
+.supp-report-meta { font-size: 12px; color: var(--text-muted); }
+.supp-soon { color: var(--warning, #b45309); margin-left: 4px; }
+.supp-effect-row {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg-muted, rgba(127,127,127,0.05)); font-size: 12px;
+}
+.supp-effect-row.significant { box-shadow: inset 2px 0 0 0 var(--positive, #22c55e); }
+.supp-effect-metric { font-weight: 600; min-width: 140px; }
+.supp-effect-means { color: var(--text-muted); }
+.supp-effect-delta { font-weight: 700; font-variant-numeric: tabular-nums; }
+.supp-effect-delta.pos { color: var(--positive, #16a34a); }
+.supp-effect-delta.neg { color: var(--negative, #dc2626); }
+.supp-effect-meta { color: var(--text-muted); font-size: 11.5px; }
+.supp-effect-badge {
+  padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 700;
+  background: var(--positive, #22c55e); color: #fff;
+}
+.supp-archived { margin-top: 16px; }
+.supp-archived summary { cursor: pointer; font-size: 13px; color: var(--text-muted); margin-bottom: 8px; }
+/* Composition editor (multivitamins) + per-component report rows */
+.supp-compo { margin: 2px 0 8px 0; }
+.supp-compo summary { cursor: pointer; font-size: 12px; color: var(--text-muted); }
+.supp-compo-list { list-style: none; margin: 6px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.supp-compo-list li {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 12px; padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px;
+}
+.supp-compo-list .supp-compo-name { font-weight: 600; }
+.supp-compo-list .supp-compo-dose { color: var(--text-muted); flex: 1; }
+.supp-compo-form { display: flex; gap: 6px; flex-wrap: wrap; }
+.supp-compo-form .supp-input { flex: 1; min-width: 120px; }
+.supp-comps-title { font-size: 11.5px; font-weight: 700; color: var(--text-muted); margin-top: 6px; }
+.supp-comp-row {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 5px 8px; border: 1px dashed var(--border); border-radius: 8px; font-size: 12px;
+}
+.supp-comp-name { font-weight: 600; }
+.supp-comp-presence { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.supp-comp-overlap { color: var(--warning, #b45309); }
+.supp-comp-note { color: var(--text-muted); font-style: italic; }
+.supp-comp-deltas { display: flex; gap: 10px; font-variant-numeric: tabular-nums; }
+.supp-comp-delta { color: var(--text-muted); }
 .emotional-ai-actions { display: flex; gap: 8px; }
 .emotional-learned { margin: 14px 0 4px 0; background: var(--bg-alt); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
 .emotional-learned h4 { font-size: 13px; margin: 0 0 4px 0; }
@@ -11896,6 +12334,45 @@ details.ach-fold[open] > .achievements-ai {
   border-color: color-mix(in srgb, var(--dim-accent) 40%, var(--border));
   color: var(--dim-accent);
 }
+.principles-panel-kind {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 20px;
+  background: transparent;
+  border: 1px dashed color-mix(in srgb, var(--border) 80%, transparent);
+  color: var(--text-muted);
+  text-transform: lowercase;
+  white-space: nowrap;
+}
+.principles-panel-kind-select {
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+  background: var(--bg);
+  font-size: 12px;
+  color: var(--text-secondary);
+  max-width: 110px;
+}
+.principles-panel-rename-btn {
+  margin-top: 6px;
+  align-self: flex-start;
+}
+.principles-panel-rename-form {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+.principles-panel-rename-form input {
+  flex: 1;
+  min-width: 120px;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+  background: var(--bg);
+  font-size: 13px;
+  color: var(--text);
+}
 .principles-panel-routines {
   margin-top: 10px;
   padding-top: 10px;
@@ -11908,6 +12385,13 @@ details.ach-fold[open] > .achievements-ai {
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: color-mix(in srgb, var(--text-muted) 80%, transparent);
+  margin-bottom: 8px;
+}
+details.principles-panel-routines > summary.principles-panel-routines-label {
+  cursor: pointer;
+  margin-bottom: 0;
+}
+details.principles-panel-routines[open] > summary.principles-panel-routines-label {
   margin-bottom: 8px;
 }
 .principles-panel-routine {
@@ -11968,6 +12452,36 @@ details.ach-fold[open] > .achievements-ai {
 }
 .principles-panel-add-routine {
   margin-top: 8px;
+}
+/* Principle shield: one-line implementation intention (Si… → Alors…). */
+.principles-panel-ifthen {
+  font-size: 12px;
+  color: var(--text-muted);
+  background: color-mix(in srgb, var(--primary) 8%, transparent);
+  border-radius: 6px;
+  padding: 4px 8px;
+  margin: 6px 0 0 0;
+}
+.principles-panel-ifthen .principles-panel-step-edit {
+  opacity: 0.7;
+}
+.principles-panel-ifthen-form {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+.principles-panel-ifthen-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+}
+.principles-panel-add-ifthen {
+  margin-top: 6px;
 }
 /* Playable routine steps: checkboxes, done state, resume pointer. */
 .principles-panel-steps--checkable li {
@@ -12156,3 +12670,142 @@ details.ach-fold[open] > .achievements-ai {
 .principles-reflection-badge.open { background: #fef3c7; color: #92400e; }
 .dark .principles-reflection-badge.answered { background: #14532d; color: #86efac; }
 .dark .principles-reflection-badge.open { background: #78350f; color: #fde68a; }
+
+/* ============ GRID CHECK MODE (fast daily checking, grid-first users) ============
+   Today is signalled WITHOUT size changes (background tint + ring only):
+   every size tweak here once made October render differently from
+   September. Same cells, every month. */
+.habit-grid td.col-day.today .day-cell:not(.checked):not(.mood-display):not(.energy-display) {
+  box-shadow: inset 0 0 0 1.5px var(--border);
+}
+.habit-grid td.col-day.today .day-cell.checked {
+  box-shadow: inset 0 0 0 1.5px currentColor;
+}
+
+/* ============ CALM GRID redesign ============
+   One calm surface instead of a spreadsheet: habit color identity, checked
+   cells that POP (not dim), faint unchecked rings, weekend rhythm, clean
+   names. High specificity wins over legacy + compact rules on purpose. */
+.app .habit-grid tbody td {
+  border-right: none;
+  padding: 5px 2px;
+}
+.app .habit-grid tbody tr:hover td.col-habits {
+  background: var(--bg-alt);
+}
+/* Habit identity bar at the row start. */
+.app .habit-grid .habit-colorbar {
+  width: 3px;
+  align-self: stretch;
+  border-radius: 2px;
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+.app .habit-grid .habit-row {
+  gap: 5px;
+}
+/* Names: semibold, full wrap, never cut mid-word. */
+.app .habit-grid .habit-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-break: normal;
+  line-height: 1.25;
+}
+/* Unchecked: faint ring so the month reads as a grid, not a void. */
+.app .habit-grid td.col-day .day-cell:not(.checked):not(.mood-display):not(.energy-display) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border) 70%, transparent);
+}
+/* Checked cells: legacy look restored (the wash experiment read too pale).
+   The habit colorbar at the row start carries the habit identity instead. */
+.app .habit-grid td.col-day .day-cell.checked.partial {
+  outline: 1.5px dashed currentColor;
+  outline-offset: -1.5px;
+}
+/* Slimmer header. */
+.app .habit-grid thead th {
+  padding: 4px 2px;
+}
+/* Goal/Fait columns: tabular numbers, quiet. */
+.app .habit-grid .col-goal,
+.app .habit-grid .col-achieved {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+/* No imposed table dimensions: the base rules (auto layout, min-widths) are
+   what September renders with, so October renders the same by construction.
+   (Two attempts at fixed dimensions both visibly diverged — reverted.) */
+/* Category picker: borderless until hovered. */
+.app .habit-grid .habit-category-select {
+  border-color: transparent;
+  color: var(--text-muted);
+  background: transparent;
+}
+.app .habit-grid .habit-category-select:hover {
+  border-color: var(--border);
+  color: var(--text);
+}
+/* Network map: pulsing ring on habits whose streak is at risk this week. */
+.net-risk-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: netPulse 1.6s ease-in-out infinite;
+}
+@keyframes netPulse {
+  0%, 100% { opacity: 0.9; }
+  50% { opacity: 0.2; }
+}
+/* Restore button (archived rows): same hover-reveal as archive, green. */
+.app .habit-grid .habit-restore {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 2px;
+  border-radius: 3px;
+  opacity: 0;
+  transition: opacity 0.1s, color 0.1s;
+  display: flex;
+  align-items: center;
+}
+.app .habit-grid tbody tr:hover .habit-restore {
+  opacity: 1;
+}
+.app .habit-grid .habit-restore:hover {
+  color: #10b981;
+  background: rgba(16, 185, 129, 0.12);
+}
+/* Archived rows: visibly parked, never confusing with actives. */
+.app .habit-grid tr.is-archived .habit-name {
+  text-decoration: line-through;
+  opacity: 0.55;
+}
+.app .habit-grid tr.is-archived td.col-day .day-cell {
+  opacity: 0.45;
+}
+/* Done-today rows in todo mode: sunk + dimmed, never hidden (nothing
+   "disappears" from the grid anymore). Full opacity back on hover. */
+.app .habit-grid tr.done-today {
+  opacity: 0.45;
+}
+.app .habit-grid tr.done-today:hover {
+  opacity: 1;
+}
+
+/* Learned order chip: the routine slot the grid sorted on (~HH:MM). */
+.checktime-chip {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0 4px;
+  margin-left: 4px;
+  white-space: nowrap;
+}
+/* Auto-order on: drag grips dimmed (manual reorder would corrupt the order). */
+.habit-grid tr.auto-ordered .drag-grip {
+  opacity: 0.25;
+}

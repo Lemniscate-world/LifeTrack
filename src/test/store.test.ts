@@ -20,6 +20,9 @@ import {
   redoLastUndo,
   getStorageStatus,
   getChaosDimensions,
+  addChaosTrigger,
+  setTriggerIfThen,
+  maybeResetDailyPrinciples,
   toggleChaosTrigger,
   resetChaos,
   getChaosTriggersForDimension,
@@ -52,6 +55,7 @@ import {
   archiveMission,
   getMissions,
   getPreferences,
+  updatePreferences,
 } from '../store';
 
 // Reset store state between tests for full isolation
@@ -480,11 +484,11 @@ describe('Undo / Redo', () => {
 });
 
 describe('Chaos Tracker', () => {
-  it('seeds 9 default dimensions on a fresh store', () => {
+  it('seeds 10 default dimensions on a fresh store', () => {
     const dims = getChaosDimensions();
-    expect(dims).toHaveLength(9);
+    expect(dims).toHaveLength(10);
     const ids = dims.map((d) => d.id);
-    expect(ids).toEqual(expect.arrayContaining(['physical', 'financial', 'social', 'structural', 'spiritual', 'emotional', 'energy', 'selfesteem']));
+    expect(ids).toEqual(expect.arrayContaining(['physical', 'financial', 'social', 'structural', 'spiritual', 'emotional', 'energy', 'selfesteem', 'desire']));
   });
 
   it('toggles a non-existent trigger gracefully (no manual triggers by default)', () => {
@@ -672,13 +676,14 @@ describe('Chaos Tracker', () => {
   });
 
   it('resetChaos restores defaults (empty triggers)', () => {
-    // After reset, all dimensions have empty triggers — except `startup` which
-    // the startup-principle migration re-adds once.
+    // After reset, all dimensions have empty triggers — except `startup` and
+    // `energy`, whose seeded principles are re-added once by migration.
     resetChaos();
     const fresh = getChaosDimensions();
-    expect(fresh).toHaveLength(9);
+    expect(fresh).toHaveLength(10);
     for (const d of fresh) {
       if (d.id === 'startup') expect(d.triggers.map(t => t.label)).toEqual(['No LLM or models with 55+ Intelligence']);
+      else if (d.id === 'energy') expect(d.triggers.map(t => t.label)).toEqual(['Pas de café après 14h']);
       else expect(d.triggers).toEqual([]);
     }
   });
@@ -714,7 +719,7 @@ describe('Chaos Tracker', () => {
   });
 
   it('getChaosPercentageForDimension returns 0 when no triggers active', () => {
-    // Fresh store: all manual triggers inactive, no habits linked → 0%
+    // Fresh store: no manual triggers held-violated, no habits linked → 0%
     const pct = getChaosPercentageForDimension('financial');
     expect(pct).toBe(0);
   });
@@ -865,11 +870,12 @@ describe('Chaos Tracker', () => {
     expect(a).toBe(b); // same reference — by design, for reactivity
   });
 
-  it('all 9 default dimensions exist with empty triggers (auto-only)', () => {
+  it('all 10 default dimensions exist with empty triggers (auto-only)', () => {
     const dims = getChaosDimensions();
-    expect(dims).toHaveLength(9);
+    expect(dims).toHaveLength(10);
     for (const d of dims) {
       if (d.id === 'startup') expect(d.triggers.map(t => t.label)).toEqual(['No LLM or models with 55+ Intelligence']);
+      else if (d.id === 'energy') expect(d.triggers.map(t => t.label)).toEqual(['Pas de café après 14h']);
       else expect(d.triggers).toEqual([]);
     }
   });
@@ -1146,6 +1152,61 @@ describe('Chaos Tracker', () => {
     const phys = report.dimensions.find((d) => d.id === 'physical')!;
     expect(phys.habits).toHaveLength(2);
     expect(phys.pct).toBe(100);
+  });
+
+  it('computeChaosReport heats a dimension from a violated principle alone (no habits)', () => {
+    getChaosDimensions(); // amorce les dimensions par défaut
+    const t = addChaosTrigger('energy', 'No Eggs', 30)!;
+    // Fresh principle starts held → no heat.
+    expect(computeChaosReport(new Date(2026, 5, 26)).dimensions.find((d) => d.id === 'energy')!.pct).toBe(0);
+    toggleChaosTrigger('energy', t.id); // uncheck = violated
+
+    const report = computeChaosReport(new Date(2026, 5, 26));
+    const en = report.dimensions.find((d) => d.id === 'energy')!;
+    expect(en.habits).toHaveLength(0);
+    expect(en.principles).toHaveLength(1);
+    expect(en.principles[0].label).toBe('No Eggs');
+    expect(en.principlePct).toBe(30);
+    expect(en.pct).toBe(30);
+    // A dimension with only violated principles joins the overall average.
+    expect(report.overallPct).toBe(30);
+  });
+
+  it('computeChaosReport stacks principles on top of habits and caps at 100%', () => {
+    const h = addHabit('Gym', { chaosDimension: 'physical', chaosImpact: 70, chaosThresholdDays: 2 });
+    updateHabit(h.id, { createdAt: '2026-06-01T00:00:00.000Z' }); // triggered → 70%
+    getChaosDimensions(); // amorce les dimensions par défaut
+    const t = addChaosTrigger('physical', 'No excuses', 50)!;
+    toggleChaosTrigger('physical', t.id); // uncheck = violated
+
+    const report = computeChaosReport(new Date(2026, 5, 26));
+    const phys = report.dimensions.find((d) => d.id === 'physical')!;
+    expect(phys.principlePct).toBe(50);
+    expect(phys.pct).toBe(100); // 70 + 50 capped
+  });
+
+  it('maybeResetDailyPrinciples unchecks held principles on day change', () => {
+    getChaosDimensions(); // amorce + tamponne le jour courant
+    const t = addChaosTrigger('energy', 'No Eggs', 30)!;
+    // Fresh principle starts held (active=true) — morning reset unchecks it.
+    updatePreferences({ lastPrincipleResetDay: '2000-01-01' });
+
+    expect(maybeResetDailyPrinciples()).toBe(true);
+    const en = getChaosDimensions().find((d) => d.id === 'energy')!;
+    expect(en.triggers.find((x) => x.id === t.id)!.active).toBe(false);
+    // Idempotent le même jour : second appel ne touche à rien.
+    expect(maybeResetDailyPrinciples()).toBe(false);
+  });
+
+  it('setTriggerIfThen stores, trims and clears a principle shield', () => {
+    getChaosDimensions();
+    const t = addChaosTrigger('energy', 'No Eggs', 30)!;
+    expect(setTriggerIfThen('energy', 'nope', { cue: 'x', action: 'y' })).toBe(false);
+    expect(setTriggerIfThen('energy', t.id, { cue: '  on me propose des œufs  ', action: '  je dis non merci  ' })).toBe(true);
+    expect(getChaosDimensions().find((d) => d.id === 'energy')!.triggers.find((x) => x.id === t.id)!.ifThen)
+      .toEqual({ cue: 'on me propose des œufs', action: 'je dis non merci' });
+    expect(setTriggerIfThen('energy', t.id, null)).toBe(true);
+    expect(getChaosDimensions().find((d) => d.id === 'energy')!.triggers.find((x) => x.id === t.id)!.ifThen).toBeUndefined();
   });
 
   // ── BUG FIX: marking recent days as missed must drive chaos even for a habit
@@ -1955,7 +2016,7 @@ describe('Missions in store', () => {
 });
 
 describe('Knowledge engine defaults (zero-touch)', () => {
-  it('defaults every automation switch to ON', () => {
+  it('defaults every automation switch to ON except opt-in ones', () => {
     resetStore();
     const prefs = getPreferences();
     expect(prefs.autoIngestEnabled).not.toBe(false);
@@ -1963,7 +2024,8 @@ describe('Knowledge engine defaults (zero-touch)', () => {
     expect(prefs.ingestAiEnabled).not.toBe(false);
     expect(prefs.knowledgeAutoSuggest).not.toBe(false);
     expect(prefs.missionAutoEnabled).not.toBe(false);
-    expect(prefs.knowledgeAutoAdopt).not.toBe(false);
+    // knowledgeAutoAdopt is opt-in (default OFF): never auto-create habits.
+    expect(prefs.knowledgeAutoAdopt).not.toBe(true);
   });
 
   it('keeps explicit opt-outs when stored', () => {

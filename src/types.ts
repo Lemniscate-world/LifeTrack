@@ -23,6 +23,10 @@ export interface SubHabit {
 }
 /** Hard cap: sub-coches are micro-facets, not a second habit list. */
 export const MAX_SUB_HABITS = 6;
+/** Hard cap: causes are triggers, not essays — 5 max, one line each. */
+export const MAX_CAUSES = 5;
+/** Max length per cause — a cause must fit on a network node chip. */
+export const MAX_CAUSE_TEXT = 60;
 /** Max label length — a sub-coche must fit on one grid row. */
 export const MAX_SUB_HABIT_LABEL = 60;
 
@@ -70,6 +74,11 @@ export interface Habit {
   // Displayed when checking in, to reinforce motivation.
   // "Start with Why" — Simon Sinek / BJ Fogg "Tiny Habits" motivation anchor.
   why?: string[];             // list of intention strings, max 5
+  // Causes: 0-5 declared root causes ("stress", "ennui du soir", "وحدة"...).
+  // WHY looks forward (motivation), CAUSES look backward (drivers). The
+  // network map shows them per node and the AI coach reads them to tell
+  // trigger-chains apart ("colère → clope" vs "pause → clope").
+  causes?: string[];          // list of cause strings, max MAX_CAUSES
   // Implementation intentions ("si-alors"): 0-3 cue→action plans.
   // "Si [situation], alors [micro-action]" — Gollwitzer: linking a critical
   // cue to a concrete response roughly doubles follow-through vs bare goals.
@@ -79,6 +88,12 @@ export interface Habit {
   multiClick?: boolean;
   // Monthly focus: YYYY-MM when this habit was set as focus of the month
   focusMonth?: string;
+  // Unit of the monthly goal column ("Objectif" in the grid):
+  //   'executions' (default) — sum of counts over the month (e.g. 20 workouts).
+  //   'days'                 — days with at least one completed check-in.
+  // 'days' + goal 1 = "au moins 1 jour par mois" (ex: no-fap : 1 jour réussi/mois),
+  // which multi-click counts cannot express (3 clicks on one day ≠ 3 days).
+  goalUnit?: 'days' | 'executions';
 }
 
 export interface CheckIn {
@@ -117,11 +132,58 @@ export interface Note {
 }
 
 // --- Chaos Tracker ---
+/** Typed chaos event: what KIND of rupture heats a dimension.
+ * 'violation' = principle not held (legacy default); 'rejection' = social
+ * rejection (ghost, critique, exclusion); others = temptation, craving,
+ * conflict, avoidance, overload, rumination, relapse. 'other' = fallback. */
+export type ChaosEventKind =
+  | 'violation'
+  | 'rejection'
+  | 'conflict'
+  | 'temptation'
+  | 'craving'
+  | 'avoidance'
+  | 'overload'
+  | 'rumination'
+  | 'relapse'
+  | 'other';
+
+/** Human labels for the chaos event picker (FR short). */
+export const CHAOS_EVENT_KIND_LABELS: Record<ChaosEventKind, string> = {
+  violation: 'Violation',
+  rejection: 'Rejet',
+  conflict: 'Conflit',
+  temptation: 'Tentation',
+  craving: 'Craving',
+  avoidance: 'Évitement',
+  overload: 'Surcharge',
+  rumination: 'Rumination',
+  relapse: 'Rechute',
+  other: 'Autre',
+};
+
+export const CHAOS_EVENT_KINDS: ChaosEventKind[] = [
+  'violation',
+  'rejection',
+  'conflict',
+  'temptation',
+  'craving',
+  'avoidance',
+  'overload',
+  'rumination',
+  'relapse',
+  'other',
+];
+
 export interface ChaosTrigger {
   id: string;
   label: string;
   weight: number; // percentage points added when active (e.g. 50 = +50%)
-  active: boolean;
+  active: boolean; // day-state: true = tenu (held, no chaos), false = violé (heats chaos). Unchecked every morning.
+  /** Event type for stats/reco. Optional for backward compat (missing = 'violation'). */
+  kind?: ChaosEventKind;
+  /** Shield for the moment of temptation: one implementation intention max. */
+  ifThen?: IfThenPlan;
 }
 
 export interface ChaosDimension {
@@ -137,6 +199,22 @@ export interface ChaosLink {
    * Surfaced in the Chaos dashboard so the reason is never forgotten. */
   cause?: string;
 }
+
+/** One-shot relief action linked to a chaos dimension — neither a habit
+ * (recurring) nor a principle (daily guard). Example: "acheter une veste"
+ * for self-esteem. Pending = reminder in the Chaos card; done = subtracts
+ * `relief` points from the dimension for CHAOS_BOOST_RELIEF_DAYS, then fades. */
+export interface ChaosBoost {
+  id: string;
+  dimensionId: string;
+  label: string;
+  relief: number; // 0-100, points subtracted while active
+  createdAt: string; // ISO timestamp
+  doneAt?: string; // YYYY-MM-DD when completed (absent = pending)
+}
+
+/** How long a completed boost relieves its dimension (flat, then fades). */
+export const CHAOS_BOOST_RELIEF_DAYS = 7;
 
 export interface RoutineStep {
   id: string;
@@ -282,8 +360,16 @@ export interface CustomUrgeType {
   emoji: string;       // e.g. "🎮", "💊", "🛒"
   color: string;       // hex color for UI
   defaultCounterHabits?: string[]; // habit IDs suggested as counter-measures
+  // SOS kit: 0-5 free-text micro-steps shown in the Grid quick-SOS popover
+  // (e.g. Coffee: "verre d'eau", "respirer 2 min", "attendre 10 min").
+  // Volatile checklist — never creates habits, never touches stats/streaks.
+  sosSteps?: string[];
   createdAt: string;
 }
+/** Hard cap: SOS steps are a micro-ritual, not a second habit list. */
+export const MAX_SOS_STEPS = 5;
+/** Max label length — a SOS step must fit on one checklist row. */
+export const MAX_SOS_STEP_LABEL = 80;
 
 // --- Correlation result (computed, not stored) ---
 export interface CorrelationResult {
@@ -528,6 +614,45 @@ export interface Lever {
   createdAt: string;
 }
 
+// --- Supplements (v0.6.3) ---
+// A Supplement is a substance taken on specific days (magnesium, vitamin D,
+// caffeine…), distinct from a Habit: it has a DOSE and no monthly goal or
+// streak — a "take" is not a performance. Intake is logged per day, and the
+// module computes the observed effect on the daily scales (energy, mood,
+// concentration): days WITH the supplement vs days WITHOUT it (Welch test).
+export interface Supplement {
+  id: string;
+  name: string;           // "Magnésium B2"
+  dose?: string;          // free text: "400 mg", "2 cuillères"…
+  notes?: string;
+  /**
+   * Declared composition (multivitamins, greens powders…). Informational AND
+   * analytical: the engine aggregates a component's intake days across every
+   * product that contains it, so "magnesium" is measured from the union of the
+   * multivitamin's days and any isolated magnesium product's days. While all
+   * sources are taken together the components stay perfectly confounded — the
+   * engine reports that honestly instead of inventing an attribution.
+   */
+  components?: SupplementComponent[];
+  createdAt: string;      // ISO — start of the observation window
+  archived: boolean;
+}
+
+/** One declared component of a composed product (multivitamin…). */
+export interface SupplementComponent {
+  name: string;           // "Magnésium" — matched case/accent-insensitively across products
+  dose?: string;          // free text: "200 mg"
+}
+
+/** One intake record: the supplement was taken on `date` (at least once). */
+export interface SupplementLog {
+  id: string;
+  supplementId: string;
+  date: string;           // YYYY-MM-DD
+  note?: string;
+  createdAt: string;
+}
+
 // --- Projects (v0.6.0) ---
 // A Project is a structured container of work attached to habits. Linking a
 // habit (e.g. "coding") to one or many projects turns a generic click count
@@ -618,6 +743,8 @@ export interface AppData {
   concentrations?: Record<string, number>; // date YYYY-MM-DD -> focus/concentration 0-100 %
   depressions?: Record<string, number>; // date YYYY-MM-DD -> depression 0-100 % (high = bad)
   experiments: Experiment[];
+  supplements?: Supplement[];
+  supplementLogs?: SupplementLog[];
   urges: UrgeEntry[];
   customUrgeTypes: CustomUrgeType[];
   journalEntries: JournalEntry[];
@@ -641,6 +768,8 @@ export interface AppData {
    * astrological whole-sign transit) and tied to the user's habits. */
   missions?: Mission[];
   routines?: Routine[];
+  /** One-shot relief actions per chaos dimension (pending reminders + 7-day relief). */
+  chaosBoosts?: ChaosBoost[];
   // --- Emotional Processing (type of journaling) ---
   emotionalEvents?: EmotionalEvent[];
   emotionalChecks?: EmotionalCheck[];
@@ -797,7 +926,7 @@ export interface UserPreferences {
   knowledgeAutoSuggest?: boolean;  // auto-surface protocols matched to your data
   stickyMax?: number;              // max protocols pushed at once (anti-overwhelm, default 3)
   ingestAiEnabled?: boolean;       // allow the local AI to structure ingested sources
-  knowledgeAutoAdopt?: boolean;    // auto-adopt suggested protocols (create their habits) — default true
+  knowledgeAutoAdopt?: boolean;    // opt-in: auto-adopt suggested protocols (create their habits) — default OFF
   // v0.6.1: permanent automated ingestion.
   autoIngestEnabled?: boolean;     // default true — feeds refresh by themselves
   autoIngestIntervalHours?: number; // default 6
@@ -834,5 +963,28 @@ export interface UserPreferences {
   // deletions are respected).
   outingGuardSeeded?: boolean; // "Sortie sociale impromptue" principle on Structural
   depressionProtocolSeeded?: boolean; // "Protocole jour dépression" routine
+  // Principles day-state: last YYYY-MM-DD the active flags were reset.
+  lastPrincipleResetDay?: string;
+  // Principles reminders (Windows toasts): morning shield recap + evening
+  // repair nudge. Undefined = on. Times reuse the mantra notification times.
+  principleMorningReminder?: boolean; // default true
+  principleEveningReminder?: boolean; // default true
+  lastPrincipleMorningDate?: string; // YYYY-MM-DD when shown
+  lastPrincipleEveningDate?: string; // YYYY-MM-DD when shown
+  // Ghost auto-archive: habits dead 45d+ and older than 60d are archived
+  // automatically (restorable in 1 click). Default true.
+  autoArchiveGhosts?: boolean;
+  lastAutoArchiveDay?: string; // YYYY-MM-DD of last pass
   wellbeingNewSeen?: boolean; // discovery card dismissed (set when the user acknowledges the seeded features)
+  // Grid learned order: undefined = auto (on with 12+ active habits),
+  // true/false = explicit user choice (persisted, survives reinstall).
+  gridAutoOrder?: boolean;
+  // Minimal grid: hides banners (except storage + ménage) and cell
+  // adornments (notes dots, counts, plan circles, risk halos).
+  // Undefined = auto with 12+ active habits; explicit choice wins.
+  gridMinimal?: boolean;
+  // Urge SOS kits for built-in urge types (custom types store sosSteps
+  // directly on CustomUrgeType). Key = urge type id, value = 0-5 labels.
+  // Volatile checklist — never creates habits, never touches stats.
+  urgeSosSteps?: Record<string, string[]>;
 }

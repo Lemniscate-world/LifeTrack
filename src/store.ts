@@ -1,4 +1,5 @@
-import type { AppData, Habit, CheckIn, Note, ChaosDimension, ChaosTrigger, ChaosLink, Mantra, MantraSettings, Skill, SkillLink, Capacity, CapacityRating, Experiment, UrgeEntry, CustomUrgeType, UserPreferences, AchievementCategory, JournalEntry, JournalThread, JournalPersonality, Challenge, Persona, Lever, PatternTrack, ReflectionEntry, ReflectionKind, Project, Protocol, IngestedSource, Task, FeedConfig, PsychoMessage, ObsidianNote, Mission, MissionWindow, Routine, EmotionalEvent, EmotionalCheck, SubHabit, IfThenPlan } from './types';
+import type { AppData, Habit, CheckIn, Note, ChaosDimension, ChaosTrigger, ChaosEventKind, ChaosBoost, ChaosLink, Mantra, MantraSettings, Skill, SkillLink, Capacity, CapacityRating, Experiment, UrgeEntry, CustomUrgeType, UserPreferences, AchievementCategory, JournalEntry, JournalThread, JournalPersonality, Challenge, Persona, Lever, Supplement, SupplementComponent, SupplementLog, PatternTrack, ReflectionEntry, ReflectionKind, Project, Protocol, IngestedSource, Task, FeedConfig, PsychoMessage, ObsidianNote, Mission, MissionWindow, Routine, EmotionalEvent, EmotionalCheck, SubHabit, IfThenPlan } from './types';
+import { CHAOS_EVENT_KINDS, CHAOS_BOOST_RELIEF_DAYS } from './types';
 import { MAX_SUB_HABITS, MAX_SUB_HABIT_LABEL, MAX_IF_THEN, MAX_IF_THEN_TEXT, isPartialCheckIn, cleanEmotionTags } from './types';
 import { computeStreakStats } from './stats';
 import { computeChallengeProgress } from './challenges';
@@ -272,6 +273,57 @@ function isValidLever(x: unknown): x is Lever {
   return true;
 }
 
+// Supplement (v0.6.3): a substance taken on specific days, with a dose.
+function isValidSupplement(x: unknown): x is Supplement {
+  if (!x || typeof x !== 'object') return false;
+  const s = x as Record<string, unknown>;
+  if (typeof s.id !== 'string' || !s.id) return false;
+  if (typeof s.name !== 'string' || !s.name.trim()) return false;
+  if (typeof s.createdAt !== 'string') return false;
+  if (s.dose !== undefined && typeof s.dose !== 'string') return false;
+  if (s.notes !== undefined && typeof s.notes !== 'string') return false;
+  if (s.components !== undefined) {
+    if (!Array.isArray(s.components)) return false;
+    for (const c of s.components) {
+      if (!c || typeof c !== 'object') return false;
+      const comp = c as Record<string, unknown>;
+      if (typeof comp.name !== 'string' || !comp.name.trim()) return false;
+      if (comp.dose !== undefined && typeof comp.dose !== 'string') return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Clean a declared component list (multivitamin composition): trim, drop
+ * empties, cap the list. Returns undefined when nothing usable remains so the
+ * `components` key stays absent rather than an empty array.
+ */
+function sanitizeSupplementComponents(raw: unknown): SupplementComponent[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: SupplementComponent[] = [];
+  for (const x of raw.slice(0, 50)) {
+    if (!x || typeof x !== 'object') continue;
+    const c = x as Record<string, unknown>;
+    if (typeof c.name !== 'string') continue;
+    const name = c.name.trim();
+    if (!name) continue;
+    out.push({ name, ...(typeof c.dose === 'string' && c.dose.trim() ? { dose: c.dose.trim() } : {}) });
+  }
+  return out.length ? out : undefined;
+}
+
+/** Supplement intake: one day the supplement was taken. */
+function isValidSupplementLog(x: unknown): x is SupplementLog {
+  if (!x || typeof x !== 'object') return false;
+  const l = x as Record<string, unknown>;
+  if (typeof l.id !== 'string' || !l.id) return false;
+  if (typeof l.supplementId !== 'string' || !l.supplementId) return false;
+  if (typeof l.date !== 'string' || !isValidDateKey(l.date)) return false;
+  if (l.note !== undefined && typeof l.note !== 'string') return false;
+  return true;
+}
+
 // --- Shared cleaners (sanitize + import agree on one implementation) ---
 // Repair sub-habit lists in place semantics: trim labels, drop dup ids and
 // empties, cap length. Returns undefined when nothing usable remains.
@@ -355,6 +407,8 @@ function sanitizeData(raw: unknown): AppData {
     challenges: [],
     personas: [],
     levers: [],
+    supplements: [],
+    supplementLogs: [],
     patternTracks: [],
     reflections: [],
     psychoHistory: [],
@@ -365,6 +419,7 @@ function sanitizeData(raw: unknown): AppData {
     obsidianNotes: [],
     missions: [],
     routines: [],
+    chaosBoosts: [],
     emotionalEvents: [],
     emotionalChecks: [],
     preferences: { darkMode: false, theme: '' },
@@ -397,6 +452,10 @@ function sanitizeData(raw: unknown): AppData {
     if (h.chaosPerWeek !== undefined) {
       if (typeof h.chaosPerWeek !== 'number' || !Number.isFinite(h.chaosPerWeek)) delete h.chaosPerWeek;
       else h.chaosPerWeek = Math.min(7, Math.max(1, Math.round(h.chaosPerWeek)));
+    }
+    // Monthly goal unit: repair (drop invalid values), never drop the habit over it.
+    if (h.goalUnit !== undefined && h.goalUnit !== 'days' && h.goalUnit !== 'executions') {
+      delete h.goalUnit;
     }
     // Validate why/intentions: if present, must be an array of strings, max 5
     if (h.why !== undefined) {
@@ -578,6 +637,8 @@ function sanitizeData(raw: unknown): AppData {
     challenges: Array.isArray(obj.challenges) ? obj.challenges.filter(isValidChallenge) as Challenge[] : [],
     personas: validPersonas,
     levers: Array.isArray(obj.levers) ? obj.levers.filter(isValidLever) as Lever[] : [],
+    supplements: Array.isArray(obj.supplements) ? obj.supplements.filter(isValidSupplement) as Supplement[] : [],
+    supplementLogs: sanitizeSupplementLogs(obj.supplementLogs),
     patternTracks: Array.isArray(obj.patternTracks) ? obj.patternTracks.filter((e: unknown) => e && typeof e === 'object' && 'patternId' in (e as object)) as PatternTrack[] : [],
     reflections: Array.isArray(obj.reflections) ? obj.reflections.filter((r: unknown) => r && typeof r === 'object' && 'kind' in (r as object) && 'question' in (r as object) && 'dedupeKey' in (r as object)) as ReflectionEntry[] : [],
     psychoHistory: Array.isArray(obj.psychoHistory) ? obj.psychoHistory.filter((m: unknown) => m && typeof m === 'object' && 'content' in (m as object) && 'role' in (m as object)) as PsychoMessage[] : [],
@@ -589,10 +650,62 @@ function sanitizeData(raw: unknown): AppData {
     obsidianNotes: sanitizeObsidianNotes(obj.obsidianNotes),
     missions: sanitizeMissions(obj.missions),
     routines: sanitizeRoutines(obj.routines),
+    chaosBoosts: sanitizeChaosBoosts(obj.chaosBoosts),
     emotionalEvents: sanitizeEmotionalEvents(obj.emotionalEvents),
     emotionalChecks: sanitizeEmotionalChecks(obj.emotionalChecks),
     preferences: sanitizePreferences(obj.preferences),
   };
+}
+
+/** Sanitize supplement logs — valid records only, one per (supplement, date). */
+function sanitizeSupplementLogs(raw: unknown): SupplementLog[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SupplementLog[] = [];
+  const seen = new Set<string>();
+  for (const x of raw) {
+    if (!isValidSupplementLog(x)) continue;
+    const key = `${x.supplementId}|${x.date}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: x.id,
+      supplementId: x.supplementId,
+      date: x.date,
+      ...(x.note?.trim() ? { note: x.note.trim() } : {}),
+      createdAt: x.createdAt || new Date().toISOString(),
+    });
+  }
+  return out;
+}
+
+/** Sanitize chaos boosts — keep well-formed one-shots, drop the rest. */
+function sanitizeChaosBoosts(raw: unknown): ChaosBoost[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ChaosBoost[] = [];
+  const seen = new Set<string>();
+  for (const x of raw) {
+    if (!x || typeof x !== 'object') continue;
+    const b = x as Record<string, unknown>;
+    if (typeof b.id !== 'string' || !b.id || seen.has(b.id)) continue;
+    if (typeof b.dimensionId !== 'string' || !b.dimensionId) continue;
+    if (typeof b.label !== 'string' || !b.label.trim()) continue;
+    const relief = typeof b.relief === 'number' && Number.isFinite(b.relief)
+      ? Math.max(0, Math.min(100, Math.round(b.relief)))
+      : 0;
+    if (relief <= 0) continue;
+    let doneAt: string | undefined;
+    if (typeof b.doneAt === 'string' && b.doneAt && isValidDateKey(b.doneAt)) doneAt = b.doneAt;
+    seen.add(b.id);
+    out.push({
+      id: b.id,
+      dimensionId: b.dimensionId,
+      label: b.label.trim().slice(0, 120),
+      relief,
+      createdAt: typeof b.createdAt === 'string' && b.createdAt ? b.createdAt : new Date().toISOString(),
+      ...(doneAt ? { doneAt } : {}),
+    });
+  }
+  return out;
 }
 
 /** Sanitize routines — keep well-formed entries, drop the rest. */
@@ -865,6 +978,22 @@ function sanitizeFeeds(raw: unknown): FeedConfig[] {
     }));
 }
 
+/** Sanitize urge SOS map: Record<typeId, 1-5 short labels>. Drops junk, keeps user SOS kits. */
+function sanitizeUrgeSosSteps(raw: unknown): Record<string, string[]> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof k !== 'string' || !k || !Array.isArray(v)) continue;
+    const steps = (v as unknown[])
+      .filter((s): s is string => typeof s === 'string')
+      .map(s => s.trim().slice(0, 80))
+      .filter(Boolean)
+      .slice(0, 5);
+    if (steps.length > 0) out[k] = steps;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 /** Sanitize user preferences from stored data. */
 function sanitizePreferences(raw: unknown): UserPreferences {
   const defaults: UserPreferences = { darkMode: false, theme: '' };
@@ -911,6 +1040,16 @@ function sanitizePreferences(raw: unknown): UserPreferences {
     outingGuardSeeded: p.outingGuardSeeded === true,
     depressionProtocolSeeded: p.depressionProtocolSeeded === true,
     wellbeingNewSeen: p.wellbeingNewSeen === true,
+    lastPrincipleResetDay: typeof p.lastPrincipleResetDay === 'string' ? p.lastPrincipleResetDay : '',
+    principleMorningReminder: p.principleMorningReminder === false ? false : true,
+    principleEveningReminder: p.principleEveningReminder === false ? false : true,
+    lastPrincipleMorningDate: typeof p.lastPrincipleMorningDate === 'string' ? p.lastPrincipleMorningDate : '',
+    lastPrincipleEveningDate: typeof p.lastPrincipleEveningDate === 'string' ? p.lastPrincipleEveningDate : '',
+    autoArchiveGhosts: p.autoArchiveGhosts === false ? false : true,
+    lastAutoArchiveDay: typeof p.lastAutoArchiveDay === 'string' ? p.lastAutoArchiveDay : '',
+    gridAutoOrder: typeof p.gridAutoOrder === 'boolean' ? p.gridAutoOrder : undefined,
+    gridMinimal: typeof p.gridMinimal === 'boolean' ? p.gridMinimal : undefined,
+    urgeSosSteps: sanitizeUrgeSosSteps(p.urgeSosSteps),
   };
 }
 
@@ -1164,6 +1303,9 @@ export {
   URGE_TYPES,
   getAllUrgeTypes,
   getDefaultCounterHabits,
+  getSosSteps,
+  setSosSteps,
+  cleanSosSteps,
   addCustomUrgeType,
   updateCustomUrgeType,
   deleteCustomUrgeType,
@@ -1696,6 +1838,8 @@ function freshData(): AppData {
     challenges: [],
     personas: [],
     levers: [],
+    supplements: [],
+    supplementLogs: [],
     patternTracks: [],
     reflections: [],
     psychoHistory: [],
@@ -2466,6 +2610,11 @@ export function getHabits(): Habit[] {
   return data.habits.filter((h) => !h.archived).sort((a, b) => a.order - b.order);
 }
 
+/** Archived habits (parked, restorable) — getHabits() excludes them. */
+export function getArchivedHabits(): Habit[] {
+  return data.habits.filter((h) => h.archived).sort((a, b) => a.order - b.order);
+}
+
 // --- Habits ---
 export function addHabit(
   name: string,
@@ -2583,6 +2732,13 @@ export function updateHabit(id: string, updates: Partial<Habit>): void {
       } else {
         delete cleaned.ifThen;
       }
+    }
+    // Monthly goal unit: only 'days' | 'executions' — anything else falls back
+    // to the default ('executions') so a bad import can never corrupt the grid.
+    if ('goalUnit' in cleaned) {
+      cleaned.goalUnit = cleaned.goalUnit === 'days' || cleaned.goalUnit === 'executions'
+        ? cleaned.goalUnit
+        : undefined;
     }
     data.habits[idx] = { ...data.habits[idx], ...cleaned };
     notify();
@@ -2722,6 +2878,51 @@ export function archiveHabit(id: string): void {
 
 export function unarchiveHabit(id: string): void {
   updateHabit(id, { archived: false });
+}
+
+/** Ghost thresholds: dead this long + at least this old → auto-archived. */
+export const GHOST_MISSED_DAYS = 45;
+export const GHOST_MIN_AGE_DAYS = 60;
+
+/**
+ * Auto-archive dead habits (restorable in 1 click via Archives).
+ * Conservative by design: skips habits with an active challenge, habits
+ * younger than 60 days, habits without createdAt, and never leaves zero
+ * active habits. Runs at most once per day (preference-stamped).
+ */
+export function autoArchiveGhosts(asOf?: Date): { id: string; name: string }[] {
+  const today = asOf ?? new Date();
+  try {
+    if (getPreferences().autoArchiveGhosts === false) return [];
+    const stamp = toLocalDateKey(today);
+    if (getPreferences().lastAutoArchiveDay === stamp) return [];
+    updatePreferences({ lastAutoArchiveDay: stamp });
+  } catch {
+    return [];
+  }
+  const challenged = new Set(getActiveChallenges().map((c) => c.habitId));
+  const candidates = data.habits.filter((h) => {
+    if (h.archived || challenged.has(h.id)) return false;
+    if (!h.createdAt) return false;
+    const ageDays = Math.floor((today.getTime() - new Date(h.createdAt).getTime()) / 86400000);
+    if (!(ageDays >= GHOST_MIN_AGE_DAYS)) return false;
+    try {
+      return computeMissedStreak(h, today) >= GHOST_MISSED_DAYS;
+    } catch {
+      return false;
+    }
+  });
+  // Never leave zero active habits: keep the newest candidate standing.
+  const activeCount = data.habits.filter((h) => !h.archived).length;
+  const toArchive = activeCount - candidates.length < 1 && candidates.length > 0
+    ? candidates.slice(0, Math.max(0, candidates.length - 1))
+    : candidates;
+  const done: { id: string; name: string }[] = [];
+  for (const h of toArchive) {
+    archiveHabit(h.id);
+    done.push({ id: h.id, name: h.name });
+  }
+  return done;
 }
 
 export function deleteHabit(id: string): void {
@@ -3404,6 +3605,104 @@ export function deleteLever(id: string): void {
   notify();
 }
 
+// --- Supplements (v0.6.3) ---
+// A supplement is a substance taken on some days (magnesium, vit D, caffeine…).
+// It has a DOSE but no monthly goal/streak: a take is not a performance.
+// Intake is one record per (supplement, date); toggling twice removes it.
+export function getSupplements(): Supplement[] {
+  if (!data.supplements) data.supplements = [];
+  if (!data.supplementLogs) data.supplementLogs = [];
+  return [...data.supplements].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function getSupplement(id: string): Supplement | undefined {
+  return (data.supplements ?? []).find((s) => s.id === id);
+}
+
+export function addSupplement(
+  name: string,
+  dose?: string,
+  notes?: string,
+  components?: unknown,
+): Supplement {
+  const trimmed = name.trim();
+  if (!trimmed) throw new Error('Supplement name cannot be empty');
+  const comps = sanitizeSupplementComponents(components);
+  const supplement: Supplement = {
+    id: crypto.randomUUID(),
+    name: trimmed,
+    ...(dose?.trim() ? { dose: dose.trim() } : {}),
+    ...(notes?.trim() ? { notes: notes.trim() } : {}),
+    ...(comps ? { components: comps } : {}),
+    createdAt: new Date().toISOString(),
+    archived: false,
+  };
+  if (!data.supplements) data.supplements = [];
+  data.supplements.push(supplement);
+  notify();
+  return supplement;
+}
+
+export function updateSupplement(id: string, updates: Partial<Pick<Supplement, 'name' | 'dose' | 'notes' | 'components' | 'archived'>>): void {
+  const s = (data.supplements ?? []).find((x) => x.id === id);
+  if (!s) return;
+  if (updates.name !== undefined) {
+    const trimmed = updates.name.trim();
+    if (trimmed) s.name = trimmed;
+  }
+  if (updates.dose !== undefined) {
+    const d = updates.dose.trim();
+    if (d) s.dose = d; else delete s.dose;
+  }
+  if (updates.notes !== undefined) {
+    const n = updates.notes.trim();
+    if (n) s.notes = n; else delete s.notes;
+  }
+  if (updates.components !== undefined) {
+    const comps = sanitizeSupplementComponents(updates.components);
+    if (comps) s.components = comps; else delete s.components;
+  }
+  if (updates.archived !== undefined) s.archived = updates.archived;
+  notify();
+}
+
+export function deleteSupplement(id: string): void {
+  data.supplements = (data.supplements ?? []).filter((s) => s.id !== id);
+  data.supplementLogs = (data.supplementLogs ?? []).filter((l) => l.supplementId !== id);
+  notify();
+}
+
+/** All intake logs, optionally filtered by supplement. */
+export function getSupplementLogs(supplementId?: string): SupplementLog[] {
+  const logs = data.supplementLogs ?? [];
+  return supplementId ? logs.filter((l) => l.supplementId === supplementId) : [...logs];
+}
+
+export function isSupplementTaken(supplementId: string, date: string): boolean {
+  return (data.supplementLogs ?? []).some((l) => l.supplementId === supplementId && l.date === date);
+}
+
+/** Toggle today's (or given day's) intake. Returns true when now taken. */
+export function toggleSupplementLog(supplementId: string, date?: string): boolean {
+  if (!data.supplementLogs) data.supplementLogs = [];
+  const key = date ?? toLocalDateKey(new Date());
+  if (!isValidDateKey(key)) return false;
+  const idx = data.supplementLogs.findIndex((l) => l.supplementId === supplementId && l.date === key);
+  if (idx >= 0) {
+    data.supplementLogs.splice(idx, 1);
+    notify();
+    return false;
+  }
+  data.supplementLogs.push({
+    id: crypto.randomUUID(),
+    supplementId,
+    date: key,
+    createdAt: new Date().toISOString(),
+  });
+  notify();
+  return true;
+}
+
 // --- Pattern progress (v0.5.2): progressive healing of psychoanalysis patterns ---
 export function getPatternTracks(): PatternTrack[] {
   return [...(data.patternTracks ?? [])];
@@ -3433,6 +3732,7 @@ interface ImportedHabit {
   subHabits?: SubHabit[];
   ifThen?: IfThenPlan[];
   intent?: 'do' | 'avoid';
+  goalUnit?: 'days' | 'executions';
 }
 
 interface ImportedCheckIn {
@@ -3471,6 +3771,8 @@ export interface ImportMergeResult {
   mantrasRestored: number;
   chaosDimensionsRestored: number;
   leversImported: number;
+  supplementsImported: number;
+  supplementLogsImported: number;
   routinesRestored: number;
   emotionsRestored: number;
   journalRestored: number;
@@ -3556,6 +3858,7 @@ function parseImportedHabit(raw: unknown): ImportedHabit | null {
     subHabits: cleanSubHabitList(raw.subHabits),
     ifThen: cleanIfThenList(raw.ifThen),
     intent: raw.intent === 'do' || raw.intent === 'avoid' ? raw.intent : undefined,
+    goalUnit: raw.goalUnit === 'days' || raw.goalUnit === 'executions' ? raw.goalUnit : undefined,
   };
 }
 
@@ -3627,6 +3930,7 @@ function createImportedHabit(source: ImportedHabit): Habit {
     ...(source.subHabits && source.subHabits.length > 0 ? { subHabits: source.subHabits } : {}),
     ...(source.ifThen && source.ifThen.length > 0 ? { ifThen: source.ifThen } : {}),
     ...(source.intent ? { intent: source.intent } : {}),
+    ...(source.goalUnit ? { goalUnit: source.goalUnit } : {}),
   };
 }
 
@@ -3710,6 +4014,10 @@ function applyImportedHabitMetadata(target: Habit, source: ImportedHabit): boole
     target.intent = source.intent;
     changed = true;
   }
+  if (target.goalUnit === undefined && source.goalUnit !== undefined) {
+    target.goalUnit = source.goalUnit;
+    changed = true;
+  }
   return changed;
 }
 
@@ -3728,6 +4036,8 @@ export function mergeImportedData(raw: unknown): ImportMergeResult {
     mantrasRestored: 0,
     chaosDimensionsRestored: 0,
     leversImported: 0,
+    supplementsImported: 0,
+    supplementLogsImported: 0,
     routinesRestored: 0,
     emotionsRestored: 0,
     journalRestored: 0,
@@ -4445,6 +4755,55 @@ export function mergeImportedData(raw: unknown): ImportMergeResult {
     result.leversImported += 1;
   }
 
+  // --- v0.6.3: Import supplements + their intake logs ---
+  // No habit references → no id remapping. Logs are deduped per
+  // (supplementId, date) and only kept when their supplement exists (after
+  // this import), so a partial file can't leave orphan logs behind.
+  {
+    if (!data.supplements) data.supplements = [];
+    if (!data.supplementLogs) data.supplementLogs = [];
+    const rawSupps = Array.isArray((raw as Record<string, unknown>).supplements)
+      ? (raw as Record<string, unknown>).supplements as unknown[]
+      : [];
+    for (const rawS of rawSupps) {
+      if (!isValidSupplement(rawS)) continue;
+      if (data.supplements.some((s) => s.id === rawS.id)) continue;
+      {
+        const comps = sanitizeSupplementComponents(rawS.components);
+        data.supplements.push({
+          id: rawS.id,
+          name: rawS.name,
+          ...(rawS.dose?.trim() ? { dose: rawS.dose.trim() } : {}),
+          ...(rawS.notes?.trim() ? { notes: rawS.notes.trim() } : {}),
+          ...(comps ? { components: comps } : {}),
+          createdAt: rawS.createdAt,
+          archived: typeof rawS.archived === 'boolean' ? rawS.archived : false,
+        });
+      }
+      result.supplementsImported += 1;
+    }
+    const knownIds = new Set(data.supplements.map((s) => s.id));
+    const haveKeys = new Set(data.supplementLogs.map((l) => `${l.supplementId}|${l.date}`));
+    const rawLogs = Array.isArray((raw as Record<string, unknown>).supplementLogs)
+      ? (raw as Record<string, unknown>).supplementLogs as unknown[]
+      : [];
+    for (const rawL of rawLogs) {
+      if (!isValidSupplementLog(rawL)) continue;
+      if (!knownIds.has(rawL.supplementId)) continue;
+      const key = `${rawL.supplementId}|${rawL.date}`;
+      if (haveKeys.has(key)) continue;
+      haveKeys.add(key);
+      data.supplementLogs.push({
+        id: rawL.id,
+        supplementId: rawL.supplementId,
+        date: rawL.date,
+        ...(rawL.note?.trim() ? { note: rawL.note.trim() } : {}),
+        createdAt: rawL.createdAt || new Date().toISOString(),
+      });
+      result.supplementLogsImported += 1;
+    }
+  }
+
   // --- v0.3.2: Import custom urge types ---
   const rawCustomTypes = Array.isArray((raw as Record<string, unknown>).customUrgeTypes)
     ? (raw as Record<string, unknown>).customUrgeTypes as unknown[]
@@ -4462,6 +4821,9 @@ export function mergeImportedData(raw: unknown): ImportMergeResult {
       color: typeof ct.color === 'string' ? ct.color : '#6B7280',
       defaultCounterHabits: Array.isArray(ct.defaultCounterHabits)
         ? (ct.defaultCounterHabits as string[]).map(hid => idMap.get(hid) ?? hid).filter(Boolean)
+        : undefined,
+      sosSteps: Array.isArray(ct.sosSteps)
+        ? (ct.sosSteps as unknown[]).filter((s): s is string => typeof s === 'string').map(s => s.trim().slice(0, 80)).filter(Boolean).slice(0, 5)
         : undefined,
       createdAt: typeof ct.createdAt === 'string' ? ct.createdAt : new Date().toISOString(),
     });
@@ -5005,7 +5367,7 @@ export function seedWellbeingDefaults(): { outingGuard: boolean; protocol: boole
       (t) => t.label.trim().toLocaleLowerCase() === OUTING_GUARD_LABEL.toLocaleLowerCase(),
     );
     if (dim && !already) {
-      dim.triggers.push({ id: crypto.randomUUID(), label: OUTING_GUARD_LABEL, weight: OUTING_GUARD_WEIGHT, active: false });
+      dim.triggers.push({ id: crypto.randomUUID(), label: OUTING_GUARD_LABEL, weight: OUTING_GUARD_WEIGHT, active: true });
       outingGuard = true;
     }
     updatePreferences({ outingGuardSeeded: true });
@@ -5019,7 +5381,7 @@ export function seedWellbeingDefaults(): { outingGuard: boolean; protocol: boole
       if (!anchor) {
         const emo = data.chaosDimensions.find((d) => d.id === 'emotional');
         if (emo) {
-          anchor = { id: crypto.randomUUID(), label: '🌧️ Protocole dépression', weight: 0, active: false };
+          anchor = { id: crypto.randomUUID(), label: '🌧️ Protocole dépression', weight: 0, active: true };
           emo.triggers.push(anchor);
         }
       }
@@ -5042,22 +5404,132 @@ export function seedWellbeingDefaults(): { outingGuard: boolean; protocol: boole
   return { outingGuard, protocol };
 }
 
-export function addChaosTrigger(dimensionId: string, label: string, weight: number): import('./types').ChaosTrigger | null {
+/** Normalise un kind d'event chaos (fallback 'violation' pour l'existant). */
+export function normalizeChaosEventKind(v: unknown): ChaosEventKind {
+  return typeof v === 'string' && (CHAOS_EVENT_KINDS as string[]).includes(v)
+    ? (v as ChaosEventKind)
+    : 'violation';
+}
+
+export function addChaosTrigger(dimensionId: string, label: string, weight: number, kind?: ChaosEventKind | string): import('./types').ChaosTrigger | null {
   const dim = data.chaosDimensions.find((d) => d.id === dimensionId);
   if (!dim) return null;
   // Anti-doublon : un label déjà présent (casse/espaces ignorés) est retourné tel quel.
   const wanted = normalizeTriggerLabel(label);
   const existing = dim.triggers.find((t) => normalizeTriggerLabel(t.label) === wanted);
-  if (existing) return existing;
+  if (existing) {
+    // Backfill le kind si l'ancien trigger n'en avait pas.
+    if (!existing.kind) {
+      existing.kind = normalizeChaosEventKind(kind);
+      scheduleSave(data);
+    }
+    return existing;
+  }
   const trigger: import('./types').ChaosTrigger = {
     id: crypto.randomUUID(),
     label: label.trim(),
     weight: Math.max(0, Math.min(100, weight)),
-    active: false,
+    active: true, // new principle starts held — uncheck when violated
+    kind: normalizeChaosEventKind(kind),
   };
   dim.triggers.push(trigger);
   scheduleSave(data);
   return trigger;
+}
+
+/** Rename a chaos principle. Trims, rejects empty, refuses duplicates
+ * (normalized label already used by another trigger). Returns true on rename. */
+export function renameChaosTrigger(dimId: string, triggerId: string, newLabel: string): boolean {
+  const dim = data.chaosDimensions.find((d) => d.id === dimId);
+  const trigger = dim?.triggers.find((t) => t.id === triggerId);
+  if (!trigger) return false;
+  const clean = newLabel.trim().replace(/\s+/g, ' ').slice(0, 120);
+  if (!clean) return false;
+  const wanted = normalizeTriggerLabel(clean);
+  if (dim!.triggers.some((t) => t.id !== triggerId && normalizeTriggerLabel(t.label) === wanted)) return false;
+  if (normalizeTriggerLabel(trigger.label) === wanted) return true;
+  trigger.label = clean;
+  scheduleSave(data);
+  notify();
+  return true;
+}
+
+// --- Chaos boosts: one-shot relief actions (not habits, not principles) ---
+function boostList(): ChaosBoost[] {
+  if (!Array.isArray(data.chaosBoosts)) data.chaosBoosts = [];
+  return data.chaosBoosts;
+}
+
+export function getChaosBoosts(dimensionId?: string): ChaosBoost[] {
+  const all = boostList();
+  return dimensionId ? all.filter((b) => b.dimensionId === dimensionId) : [...all];
+}
+
+/** Add a one-shot boost to a dimension. Returns it, or null (unknown dim / empty label). */
+export function addChaosBoost(dimensionId: string, label: string, relief: number): ChaosBoost | null {
+  // Prime les dimensions par défaut (comme l'UI via getChaosDimensions).
+  if (!data.chaosDimensions.some((d) => d.id === dimensionId)) getChaosDimensions();
+  if (!data.chaosDimensions.some((d) => d.id === dimensionId)) return null;
+  const clean = label.trim().replace(/\s+/g, ' ').slice(0, 120);
+  if (!clean) return null;
+  const r = typeof relief === 'number' && Number.isFinite(relief) ? Math.max(0, Math.min(100, Math.round(relief))) : 0;
+  if (r <= 0) return null;
+  const boost: ChaosBoost = {
+    id: crypto.randomUUID(),
+    dimensionId,
+    label: clean,
+    relief: r,
+    createdAt: new Date().toISOString(),
+  };
+  boostList().push(boost);
+  scheduleSave(data);
+  notify();
+  return boost;
+}
+
+/** Toggle a boost done ↔ pending. Done stamps today; relief lasts CHAOS_BOOST_RELIEF_DAYS. */
+export function toggleChaosBoost(boostId: string, todayKey?: string): boolean {
+  const boost = boostList().find((b) => b.id === boostId);
+  if (!boost) return false;
+  if (boost.doneAt) {
+    delete boost.doneAt;
+  } else {
+    boost.doneAt = todayKey && isValidDateKey(todayKey) ? todayKey : toLocalDateKey(new Date());
+  }
+  scheduleSave(data);
+  notify();
+  return true;
+}
+
+export function deleteChaosBoost(boostId: string): boolean {
+  const list = boostList();
+  const idx = list.findIndex((b) => b.id === boostId);
+  if (idx < 0) return false;
+  list.splice(idx, 1);
+  scheduleSave(data);
+  notify();
+  return true;
+}
+
+/** Days since a YYYY-MM-DD key (local civil days). NaN when invalid. */
+function daysSinceDateKey(key: string, asOf: Date): number {
+  const [y, m, d] = key.split('-').map(Number);
+  if (!y || !m || !d) return NaN;
+  const then = new Date(y, m - 1, d);
+  const now = new Date(asOf.getFullYear(), asOf.getMonth(), asOf.getDate());
+  return Math.round((now.getTime() - then.getTime()) / 86400000);
+}
+
+/** Active relief for a dimension: completed boosts younger than CHAOS_BOOST_RELIEF_DAYS. */
+export function boostReliefForDimension(dimId: string, asOf?: Date): number {
+  const today = asOf ?? new Date();
+  let relief = 0;
+  for (const b of boostList()) {
+    if (b.dimensionId !== dimId || !b.doneAt) continue;
+    const age = daysSinceDateKey(b.doneAt, today);
+    if (Number.isFinite(age) && age >= 0 && age < CHAOS_BOOST_RELIEF_DAYS) relief += b.relief;
+  }
+  return Math.min(100, relief);
 }
 
 export function exportAllData(): AppData {
@@ -5080,6 +5552,11 @@ const DEFAULT_CHAOS: ChaosDimension[] = [
   // this dimension — distinct from Emotional (passing states) : this is the
   // slow background evaluation of self-worth (Rosenberg; Neff).
   { id: 'selfesteem', name: 'Estime de soi', triggers: [] },
+  // Desire: behaviours that activate sexual compulsion chain (triggers, not
+  // moral judgement). Distinct from Physical (body), Emotional (passing
+  // states), Spiritual (values) and Self-esteem (self-worth background).
+  // Linked habits (e.g. "No Porn") heat this dimension when missed.
+  { id: 'desire', name: 'Désir', triggers: [] },
 ];
 
 export function getDefaultChaosDimensions(): ChaosDimension[] {
@@ -5111,13 +5588,15 @@ export function dedupeChaosTriggers<T extends { id: string; label: string }>(tri
 export function mergeChaosDimensions(stored: ChaosDimension[]): ChaosDimension[] {
   const defaults = getDefaultChaosDimensions();
   const storedById = new Map(stored.filter((d) => d && d.id).map((d) => [d.id, d]));
+  const withKind = (triggers: ChaosTrigger[] | undefined): ChaosTrigger[] =>
+    (triggers ?? []).map((t) => (t && !t.kind ? { ...t, kind: normalizeChaosEventKind((t as { kind?: unknown }).kind) } : t));
   const merged = defaults.map((d) => {
     const prior = storedById.get(d.id);
-    return prior ? { ...d, triggers: prior.triggers ?? [] } : d;
+    return prior ? { ...d, triggers: withKind(prior.triggers) } : d;
   });
   // Preserve custom dimensions (e.g. user-created startup variants)
   for (const [id, dim] of storedById) {
-    if (!defaults.some((d) => d.id === id)) merged.push(dim);
+    if (!defaults.some((d) => d.id === id)) merged.push({ ...dim, triggers: withKind(dim.triggers) });
   }
   return merged;
 }
@@ -5145,11 +5624,44 @@ export function getChaosDimensions(): ChaosDimension[] {
   if (startup) {
     startup.triggers = dedupeChaosTriggers(startup.triggers);
     const wanted = normalizeTriggerLabel(STARTUP_NO_LLM_LABEL);
+    for (const t of startup.triggers) {
+      if (!t.kind) t.kind = 'violation';
+    }
     if (!startup.triggers.some((t) => normalizeTriggerLabel(t.label) === wanted)) {
-      startup.triggers.push({ id: STARTUP_NO_LLM_ID, label: STARTUP_NO_LLM_LABEL, weight: 75, active: false });
+      startup.triggers.push({ id: STARTUP_NO_LLM_ID, label: STARTUP_NO_LLM_LABEL, weight: 75, active: true, kind: 'violation' });
       scheduleSave(data);
     }
   }
+  // Seed: Energy principle "Pas de café après 14h" +25% with si-alors shield.
+  // Idempotent: fixed id + normalized-label guard (same pattern as startup).
+  const COFFEE_PRINCIPLE_ID = 'energy-no-coffee-after-14h';
+  const COFFEE_PRINCIPLE_LABEL = 'Pas de café après 14h';
+  const energy = data.chaosDimensions.find((d) => d.id === 'energy');
+  if (energy) {
+    energy.triggers = dedupeChaosTriggers(energy.triggers);
+    const wantedCoffee = normalizeTriggerLabel(COFFEE_PRINCIPLE_LABEL);
+    for (const t of energy.triggers) {
+      if (!t.kind) t.kind = 'violation';
+    }
+    if (!energy.triggers.some((t) => normalizeTriggerLabel(t.label) === wantedCoffee)) {
+      energy.triggers.push({
+        id: COFFEE_PRINCIPLE_ID,
+        label: COFFEE_PRINCIPLE_LABEL,
+        weight: 25,
+        active: true,
+        kind: 'temptation',
+        ifThen: { cue: 'envie de café après 14h', action: 'thé + marche 5 min' },
+      });
+      scheduleSave(data);
+    }
+  }
+  // Backfill: tout trigger sans kind (données anciennes) devient 'violation'.
+  for (const dim of data.chaosDimensions) {
+    for (const t of dim.triggers ?? []) {
+      if (!t.kind) t.kind = normalizeChaosEventKind((t as { kind?: unknown }).kind);
+    }
+  }
+  maybeResetDailyPrinciples();
   return data.chaosDimensions;
 }
 
@@ -5251,6 +5763,62 @@ export function toggleChaosTrigger(dimId: string, triggerId: string): void {
     trigger.active = !trigger.active;
     notify();
   }
+}
+
+/**
+ * Principles are day-state ("held today"), like check-ins: the first read
+ * of a new day unchecks every flag so each morning starts from zero —
+ * you re-check what you actually hold. Idempotent per day
+ * (preference-stamped).
+ * Note: flags written before the tenu/violé flip keep their value on
+ * import — the next morning reset normalizes them.
+ */
+export function maybeResetDailyPrinciples(todayKey?: string): boolean {
+  const today = todayKey ?? toLocalDateKey(new Date());
+  let last = '';
+  try {
+    last = getPreferences().lastPrincipleResetDay ?? '';
+    if (last === today) return false;
+    // First run (no stamp yet): stamp today without wiping — the fresh
+    // day starts held, uncheck happens on the next day change.
+    if (!last) {
+      try { updatePreferences({ lastPrincipleResetDay: today }); } catch { /* ignore */ }
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  let changed = false;
+  for (const dim of data.chaosDimensions ?? []) {
+    for (const t of dim.triggers ?? []) {
+      if (t.active) {
+        t.active = false;
+        changed = true;
+      }
+    }
+  }
+  try {
+    updatePreferences({ lastPrincipleResetDay: today });
+  } catch { /* ignore */ }
+  if (changed) notify();
+  return changed;
+}
+
+/** One implementation-intention shield per principle (null/empty clears it). */
+export function setTriggerIfThen(dimId: string, triggerId: string, plan: IfThenPlan | null): boolean {
+  const dim = data.chaosDimensions.find((d) => d.id === dimId);
+  const trigger = dim?.triggers.find((t) => t.id === triggerId);
+  if (!trigger) return false;
+  if (!plan || !plan.cue.trim() || !plan.action.trim()) {
+    delete trigger.ifThen;
+  } else {
+    trigger.ifThen = {
+      cue: plan.cue.trim().slice(0, MAX_IF_THEN_TEXT),
+      action: plan.action.trim().slice(0, MAX_IF_THEN_TEXT),
+    };
+  }
+  notify();
+  return true;
 }
 
 export function resetChaos(): void {
@@ -5399,6 +5967,7 @@ export function computeAutoChaos(asOf?: Date): Map<string, { trigger: ChaosTrigg
         label,
         weight: habit.chaosImpact,
         active: true,
+        kind: 'relapse',
       };
       if (!autoTriggerMap.has(habit.chaosDimension)) {
         autoTriggerMap.set(habit.chaosDimension, []);
@@ -5425,10 +5994,17 @@ export function getChaosTriggersForDimension(dimId: string): ChaosTrigger[] {
 
 /**
  * Total chaos percentage for a dimension (manual + auto, capped at 100).
+ * Manual principles heat while UNCHECKED (violated); auto habit triggers
+ * heat while active (missed past threshold).
  */
 export function getChaosPercentageForDimension(dimId: string): number {
-  const triggers = getChaosTriggersForDimension(dimId);
-  return Math.min(100, triggers.reduce((s, t) => s + (t.active ? t.weight : 0), 0));
+  const dim = data.chaosDimensions.find((d) => d.id === dimId);
+  const manual = dim ? dim.triggers : [];
+  const autoMap = computeAutoChaos();
+  const auto = autoMap.get(dimId)?.map((e) => e.trigger) ?? [];
+  const manualPct = manual.reduce((s, t) => s + (!t.active ? t.weight : 0), 0);
+  const autoPct = auto.reduce((s, t) => s + (t.active ? t.weight : 0), 0);
+  return Math.min(100, manualPct + autoPct);
 }
 
 // --- Chaos report (full picture for the dashboard) ---
@@ -5453,17 +6029,35 @@ export interface ChaosHabitStatus {
   why?: string[];
 }
 
+export interface ChaosBoostStatus {
+  id: string;
+  label: string;
+  relief: number;
+  /** YYYY-MM-DD when completed (absent = pending). Active relief expires after CHAOS_BOOST_RELIEF_DAYS. */
+  doneAt?: string;
+}
+
 export interface ChaosDimensionReport {
   id: string;
   name: string;
   habits: ChaosHabitStatus[]; // all linked, non-archived habits in this dimension
-  pct: number;                // sum of impacts of triggered habits, capped at 100
+  /** Violated (unchecked) manual principles — non-habit chaos participants. */
+  principles: { id: string; label: string; weight: number; kind: ChaosEventKind }[];
+  principlePct: number;       // sum of violated principle weights, capped at 100
+  /** Pending one-shot boosts (reminders) for this dimension. */
+  boosts: ChaosBoostStatus[];
+  /** Active relief from recently completed boosts (subtracted from pct). */
+  activeReliefs: ChaosBoostStatus[];
+  /** Expired boosts (relief faded) — newest first, capped, re-doable without retyping. */
+  pastBoosts: ChaosBoostStatus[];
+  reliefPct: number;          // sum of active reliefs, capped at 100
+  pct: number;                // habits triggered + principles violated − relief, floored at 0, capped at 100
 }
 
 export interface ChaosReport {
   dimensions: ChaosDimensionReport[];
   linkedHabitCount: number; // total linked habits across all dimensions
-  overallPct: number;       // average pct over dimensions that have linked habits
+  overallPct: number;       // average pct over dimensions with linked habits or violated principles
 }
 
 export function computeChaosReport(asOf?: Date): ChaosReport {
@@ -5506,13 +6100,44 @@ export function computeChaosReport(asOf?: Date): ChaosReport {
 
   const dimensions: ChaosDimensionReport[] = dims.map((dim) => {
     const habits = linkedByDim.get(dim.id) ?? [];
-    const pct = Math.min(100, habits.reduce((s, h) => s + (h.triggered ? h.impact : 0), 0));
-    return { id: dim.id, name: dim.name, habits, pct };
+    const habitPct = habits.reduce((s, h) => s + (h.triggered ? h.impact : 0), 0);
+    // Manual principles are first-class chaos participants: an UNCHECKED
+    // (violated) principle heats its dimension even with zero linked habits.
+    // Checked = held = no heat.
+    const principles = (dim.triggers ?? [])
+      .filter((t) => !t.active)
+      .map((t) => ({ id: t.id, label: t.label, weight: t.weight, kind: normalizeChaosEventKind(t.kind) }));
+    const principlePct = Math.min(100, principles.reduce((s, p) => s + p.weight, 0));
+    // One-shot boosts: pending = reminders, recently done = temporary relief.
+    const dimBoosts = boostList().filter((b) => b.dimensionId === dim.id);
+    const boosts: ChaosBoostStatus[] = dimBoosts
+      .filter((b) => !b.doneAt)
+      .map((b) => ({ id: b.id, label: b.label, relief: b.relief }));
+    const boostAge = (b: ChaosBoost): number =>
+      b.doneAt ? daysSinceDateKey(b.doneAt, today) : NaN;
+    const activeReliefs: ChaosBoostStatus[] = dimBoosts
+      .filter((b) => {
+        const age = boostAge(b);
+        return Number.isFinite(age) && age >= 0 && age < CHAOS_BOOST_RELIEF_DAYS;
+      })
+      .map((b) => ({ id: b.id, label: b.label, relief: b.relief, doneAt: b.doneAt }));
+    // Expired = done 7+ days ago (relief faded) — kept for one-click re-do.
+    const pastBoosts: ChaosBoostStatus[] = dimBoosts
+      .filter((b) => {
+        const age = boostAge(b);
+        return Number.isFinite(age) && age >= CHAOS_BOOST_RELIEF_DAYS;
+      })
+      .sort((a, b) => (b.doneAt ?? '').localeCompare(a.doneAt ?? ''))
+      .slice(0, 5)
+      .map((b) => ({ id: b.id, label: b.label, relief: b.relief, doneAt: b.doneAt }));
+    const reliefPct = Math.min(100, activeReliefs.reduce((s, b) => s + b.relief, 0));
+    const pct = Math.max(0, Math.min(100, habitPct + principlePct - reliefPct));
+    return { id: dim.id, name: dim.name, habits, principles, principlePct, boosts, activeReliefs, pastBoosts, reliefPct, pct };
   });
 
-  const dimsWithHabits = dimensions.filter((d) => d.habits.length > 0);
-  const overallPct = dimsWithHabits.length > 0
-    ? Math.round(dimsWithHabits.reduce((sum, d) => sum + d.pct, 0) / dimsWithHabits.length)
+  const dimsWithSignal = dimensions.filter((d) => d.habits.length > 0 || d.principles.length > 0);
+  const overallPct = dimsWithSignal.length > 0
+    ? Math.round(dimsWithSignal.reduce((sum, d) => sum + d.pct, 0) / dimsWithSignal.length)
     : 0;
 
   return { dimensions, linkedHabitCount, overallPct };

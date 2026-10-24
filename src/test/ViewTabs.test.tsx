@@ -1,5 +1,5 @@
 /**
- * ViewTabs: with 25 tabs the bar must keep every tab reachable (scrollable,
+ * ViewTabs: with 21 tabs the bar must keep every tab reachable (scrollable,
  * active tab scrolled into view) instead of pushing tabs off-screen where
  * they become unclickable.
  */
@@ -18,6 +18,15 @@ describe('ViewTabs', () => {
     expect(screen.getByRole('tab', { name: /achievements/i })).toBeDefined();
     fireEvent.click(screen.getByRole('tab', { name: /mantras/i }));
     expect(onView).toHaveBeenCalledWith('mantras');
+  });
+
+  it('has no Today tab and seats Insights right after Grid', () => {
+    const { container } = render(<ViewTabs view="grid" onView={() => {}} />);
+    const tabs = Array.from(container.querySelectorAll('.view-tab')).map((t) => t.textContent ?? '');
+    expect(tabs.some((t) => /today/i.test(t))).toBe(false);
+    const gridIdx = tabs.findIndex((t) => t.trim() === 'Grid');
+    expect(gridIdx).toBeGreaterThanOrEqual(0);
+    expect(tabs[gridIdx + 1]).toMatch(/insights/i);
   });
 
   it('marks the active tab (the scroll target)', () => {
