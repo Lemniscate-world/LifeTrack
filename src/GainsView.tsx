@@ -19,7 +19,9 @@ const PERIOD_LABELS: Record<PeriodKey, string> = {
 };
 
 export default function GainsView() {
-  const [, setTick] = useState(0);
+  // `tick` VALUE (not the stable setter) so memos recompute on store changes —
+  // keying on setTick froze them at mount (stale report / invisible levers).
+  const [tick, setTick] = useState(0);
   useEffect(() => {
     const unsub = subscribe(() => setTick((t) => t + 1));
     return unsub;
@@ -36,14 +38,15 @@ export default function GainsView() {
     } catch {
       return { domains: [], totalHabits: 0, overallAvg: 0, generatedAt: '' };
     }
-  }, [period, dayWindow]);
+  }, [period, dayWindow, tick]);
 
   const habitCount = getHabits().filter((h) => !h.archived).length;
 
-  const levers: Lever[] = useMemo(() => {
+  // Read directly on render — a useMemo keyed on the stable setState setter
+  // never recomputes, so a lever added here stayed invisible until remount.
+  const levers: Lever[] = (() => {
     try { return getLevers(); } catch { return []; }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [setTick]);
+  })();
 
   const [leverContent, setLeverContent] = useState('');
   const [leverEffect, setLeverEffect] = useState('');

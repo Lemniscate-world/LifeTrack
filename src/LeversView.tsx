@@ -20,17 +20,20 @@ import { suggestLevers } from './leverInsights';
 import type { Habit, CheckIn, Lever } from './types';
 
 export default function LeversView() {
-  const [, setTick] = useState(0);
+  // NOTE: `tick` (the VALUE, not the stable setter) is the memo key — keying a
+  // useMemo on setTick never recomputes it, freezing the list at mount so a
+  // newly added lever only appeared after a view switch (remount).
+  const [tick, setTick] = useState(0);
 
   useEffect(() => {
     const unsub = subscribe(() => setTick((t) => t + 1));
     return unsub;
   }, []);
 
-  const levers: Lever[] = useMemo(() => {
+  // Read directly on render (cheap sort) so the list always reflects the store.
+  const levers: Lever[] = (() => {
     try { return getLevers(); } catch { return []; }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [setTick]);
+  })();
 
   const suggestedLevers = useMemo(() => {
     try {
@@ -40,8 +43,7 @@ export default function LeversView() {
       const m = (d.moods ?? {}) as Record<string, string>;
       return suggestLevers(h, c, m);
     } catch { return []; }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [setTick]);
+  }, [tick]);
   const [dismissedSuggestions, setDismissed] = useState<string[]>([]);
   const acceptLeverSuggestion = (name: string, habitId: string, delta: number, p: number) => {
     try {
