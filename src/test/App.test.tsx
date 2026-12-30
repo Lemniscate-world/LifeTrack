@@ -165,44 +165,16 @@ describe('App component', () => {
     expect(goalInput).not.toBeNull();
   });
 
-  it('switches to Statistics view and shows empty state', async () => {
-    const user = userEvent.setup();
+  it('no longer shows the removed Statistics, Skills and Urges Book tabs', () => {
     render(<App />);
 
-    const statsTab = screen.getByText('Statistics');
-    await user.click(statsTab);
-
-    // Should show empty state since no habits exist
-    expect(screen.getByText('Add habits to see statistics.')).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: /statistics/i })).toBeNull();
+    expect(screen.queryByRole('tab', { name: /skills/i })).toBeNull();
+    expect(screen.queryByRole('tab', { name: /urges/i })).toBeNull();
+    expect(screen.getByRole('tab', { name: 'Chaos' })).toBeInTheDocument();
   });
 
-  it('shows statistics with data after adding a habit and check-in', async () => {
-    const user = userEvent.setup();
-    render(<App />);
-
-    // Add a habit
-    await user.click(screen.getByText('+ Nouvelle habitude'));
-    await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'Gym');
-    await user.click(screen.getByText('Ajouter'));
-
-    // Toggle today's cell
-    const allTds = document.querySelectorAll('td.col-day');
-    if (allTds.length > 0) {
-      await user.click(allTds[0]);
-    }
-
-    // Switch to stats
-    await user.click(screen.getByText('Statistics'));
-
-    // Should show the habit name in the stats table
-    expect(screen.getAllByText('Gym').length).toBeGreaterThan(0);
-    // Should show the new column headers: Current / Best / Gap
-    expect(screen.getByText('Current')).toBeInTheDocument();
-    expect(screen.getByText('Best')).toBeInTheDocument();
-    expect(screen.getByText('Gap')).toBeInTheDocument();
-  });
-
-  it('can switch back to Grid view from Statistics', async () => {
+  it('switches to Chaos view and back to Grid', async () => {
     const user = userEvent.setup();
     render(<App />);
 
@@ -211,8 +183,10 @@ describe('App component', () => {
     await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'Test');
     await user.click(screen.getByText('Ajouter'));
 
-    await user.click(screen.getByText('Statistics'));
-    await user.click(screen.getByText('Grid'));
+    await user.click(screen.getByRole('tab', { name: 'Chaos' }));
+    expect(screen.getByText('Chaos Pressure')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: 'Grid' }));
 
     // Grid should be visible again (day numbers present)
     expect(screen.getByText('1')).toBeInTheDocument();

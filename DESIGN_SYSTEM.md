@@ -1,27 +1,22 @@
-# LifeTrack Design System — « Quiet Precision »
-> **v2.0 — 2026-08-22.** Remplace « Ledger Brutal » (v1, retiré à la demande produit).
-> Source de vérité vivante : `DESIGN.md` (racine). Règle permanente : kuro-rules `rule_108_design_language`.
+# LifeTrack Design System — « Pulse »
+> **v3.0 — 2026-11-08.** Remplace « Quiet Precision » v2.0 (retiré : trop froid/désaturé).
+> Source : `DESIGN.md`. Règle : kuro-rules `rule_108_design_language`.
 
 ## Identité
-Précision calme. Interface dense mais respirante, neutre et chaleureuse. La
-couleur est une DONNÉE (humeur, heatmap, états), jamais une décoration.
+Pulse. Chaleur, contraste, rythme. Cyan→violet→rose. Cartes vivantes, pills, micro-motion.
 
 ## Tokens clés
-- `--radius: 6px` (8px mobile) — aucun forçage à 0.
-- Ombres douces : `--shadow-sm/md` en blur léger (pas d'offsets durs).
-- Bordures 1px standard · 2px structurel.
+- `--radius: 14px` cartes, 10px inputs, 999px chips.
+- Ombres douces + `--shadow-glow` pour streaks/focus.
+- Surface blanc chaud `#fffdf9`, dark `#0b1020`.
 
-## Composants signatures (adoucis)
-Cartes à barre interne (`box-shadow inset`, plus de border-left épais) ·
-zébrure subtile · cellule pleine = fait · mini-calendrier bimodal
-(action/vigilance) · directive du jour contrastée · chips médailles.
+## Composants signatures (v3)
+Hero gradient · tabs pills · cartes hover lift · heatmap 90j · Urges Book chapitres · Skills anneau XP · Insights action cards.
 
-## Gate qualité (R108.0 — obligatoire)
-```
-npx -y impeccable detect src/   # exit 0 requis avant tout milestone visuel
-```
-Dernier passage : ✅ 0 anti-pattern (2026-08-22).
+## Gate qualité (R108.0)
+`npx -y impeccable detect src/` — exit 0 requis.
 
 ## Historique
-- v1 « Ledger Brutal » (2026-08-20) : retiré — radius 0, ombres dures,
-  uppercase forcé et texture halftone perçus comme agressifs.
+- v3 Pulse (2026-11-08) : refonte complète, purge 7 fichiers, Urges Book, Skills auto, Insights utilisable.
+- v2 Quiet Precision (2026-08-22) : retiré à la demande produit.
+- v1 Ledger Brutal (2026-08-20) : retiré.

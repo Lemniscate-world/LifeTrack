@@ -117,7 +117,7 @@ describe('chaos dimensions reinit', () => {
     const { getChaosDimensions, resetStore } = await import('../store');
     resetStore();
     const dims = getChaosDimensions();
-    expect(dims.length).toBe(10);
+    expect(dims.length).toBe(11);
   });
 
   it('toggleChaosTrigger returns early on nonexistent dimension', async () => {

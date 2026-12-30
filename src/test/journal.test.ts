@@ -29,12 +29,10 @@ describe('Journal — threads', () => {
     expect(thread.question).toContain('ressourceé');
   });
 
-  it('starts a thread bound to a pattern track', () => {
-    const thread = startJournalThread({ question: 'Reprenons « x »', patternId: 'p1', step: 2 });
-    expect(thread.patternId).toBe('p1');
-    expect(thread.step).toBe(2);
+  it('finds a thread by id', () => {
+    const thread = startJournalThread({ question: 'Reprenons « x »' });
     const found = getJournalThread(thread.id);
-    expect(found?.patternId).toBe('p1');
+    expect(found?.question).toBe('Reprenons « x »');
   });
 
   it('tags a journal entry to a thread and bumps thread recency', async () => {
@@ -118,22 +116,21 @@ describe('Journal — store CRUD', () => {
   });
 
   it('stores links passed at creation', () => {
-    const entry = addJournalEntry('c', 'coach', 'r', { projectIds: ['p1'], protocolIds: ['pr1'], habitIds: ['h1'] });
+    const entry = addJournalEntry('c', 'coach', 'r', { projectIds: ['p1'], habitIds: ['h1'] });
     const saved = exportAllData().journalEntries.find((e) => e.id === entry.id);
     expect(saved?.projectIds).toEqual(['p1']);
-    expect(saved?.protocolIds).toEqual(['pr1']);
     expect(saved?.habitIds).toEqual(['h1']);
   });
 
   it('updates links and clears them when emptied', () => {
     const entry = addJournalEntry('c', 'coach', 'r', { projectIds: ['p1'] });
-    updateJournalEntryLinks(entry.id, { projectIds: ['p2'], protocolIds: ['pr2'] });
+    updateJournalEntryLinks(entry.id, { projectIds: ['p2'], habitIds: ['h2'] });
     const after = getJournalEntries().find((e) => e.id === entry.id);
     expect(after?.projectIds).toEqual(['p2']);
-    expect(after?.protocolIds).toEqual(['pr2']);
+    expect(after?.habitIds).toEqual(['h2']);
     updateJournalEntryLinks(entry.id, { projectIds: [] });
     const cleared = getJournalEntries().find((e) => e.id === entry.id);
     expect(cleared?.projectIds).toBeUndefined();
-    expect(cleared?.protocolIds).toEqual(['pr2']);
+    expect(cleared?.habitIds).toEqual(['h2']);
   });
 });

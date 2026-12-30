@@ -2,8 +2,9 @@
  * Tests for ChaosView component.
  * Covers the previously 0%-coverage chaos visualization.
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import {
   addHabit,
   getChaosTriggersForDimension,
@@ -15,6 +16,13 @@ import {
   getDefaultChaosDimensions,
   resetStore,
   updateHabit,
+  getChaosDimensions,
+  addChaosTrigger,
+  toggleChaosTrigger,
+  addChaosBoost,
+  toggleChaosBoost,
+  boostReliefForDimension,
+  getCheckIn,
 } from '../store';
 import ChaosView from '../ChaosView';
 
@@ -23,16 +31,17 @@ beforeEach(() => {
 });
 
 describe('Chaos dimension defaults', () => {
-  it('returns 10 default dimensions (incl. self-esteem, desire)', () => {
+  it('returns 11 default dimensions (incl. self-esteem, desire, discipline)', () => {
     const dims = getDefaultChaosDimensions();
-    expect(dims.length).toBe(10);
+    expect(dims.length).toBe(11);
     const ids = dims.map((d) => d.id).sort();
     expect(ids).toEqual([
-      'desire', 'emotional', 'energy', 'financial', 'physical', 'selfesteem', 'social', 'spiritual', 'startup',
+      'desire', 'discipline', 'emotional', 'energy', 'financial', 'physical', 'selfesteem', 'social', 'spiritual', 'startup',
       'structural',
     ]);
     expect(dims.find((d) => d.id === 'selfesteem')?.name).toBe('Estime de soi');
     expect(dims.find((d) => d.id === 'desire')?.name).toBe('Désir');
+    expect(dims.find((d) => d.id === 'discipline')?.name).toBe('Discipline');
   });
 
   it('dimensions have correct labels and colors', () => {
@@ -42,7 +51,7 @@ describe('Chaos dimension defaults', () => {
       expect(d.name).toBeTruthy();
       expect(Array.isArray(d.triggers)).toBe(true);
     }
-    expect(dims.length).toBe(10);
+    expect(dims.length).toBe(11);
   });
 });
 
@@ -101,9 +110,9 @@ describe('Chaos linkage', () => {
     expect(pct).toBe(0);
   });
 
-  it('computeChaosReport returns all 10 dimensions', () => {
+  it('computeChaosReport returns all 11 dimensions', () => {
     const report = computeChaosReport();
-    expect(report.dimensions.length).toBe(10);
+    expect(report.dimensions.length).toBe(11);
     expect(report.overallPct).toBeGreaterThanOrEqual(0);
     expect(report.overallPct).toBeLessThanOrEqual(100);
     expect(report.linkedHabitCount).toBe(0);
@@ -168,5 +177,94 @@ describe('ChaosView UI', () => {
     expect(budgetTexts.length).toBeGreaterThanOrEqual(1);
     // Linked count
     expect(screen.getByText(/habitudes suivies/)).toBeInTheDocument();
+  });
+});
+
+describe('ChaosView — easier to use', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetStore();
+  });
+
+  it('shows a guided empty state and hides the ten dimension cards by default', () => {
+    render(<ChaosView />);
+    expect(screen.getByText('Comment ça marche')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Afficher les dimensions sans pression \(11\)/ })).toBeInTheDocument();
+    expect(document.querySelectorAll('.chaos-card')).toHaveLength(0);
+  });
+
+  it('lets the onboarding buttons navigate to the grid and principles', async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+    render(<ChaosView onNavigate={onNavigate} />);
+    await user.click(screen.getByRole('button', { name: 'Ouvrir la grille' }));
+    expect(onNavigate).toHaveBeenCalledWith('grid');
+    await user.click(screen.getByRole('button', { name: 'Ouvrir les principes' }));
+    expect(onNavigate).toHaveBeenCalledWith('principles');
+  });
+
+  it('shows only active dimensions by default and can reveal the others', async () => {
+    const user = userEvent.setup();
+    addHabit('Gym', { chaosDimension: 'physical', chaosImpact: 30, chaosThresholdDays: 2 });
+    render(<ChaosView />);
+    expect(screen.getByText('Gym')).toBeInTheDocument();
+    expect(screen.queryByText('Financial')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Afficher les dimensions sans pression \(10\)/ }));
+    expect(screen.getByText('Financial')).toBeInTheDocument();
+    expect(screen.getByText('Estime de soi')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Masquer les dimensions sans pression/ })).toBeInTheDocument();
+  });
+
+  it('orders dimensions by pressure and surfaces the priority', () => {
+    getChaosDimensions();
+    const low = addChaosTrigger('financial', 'Dépenser sans regarder', 20)!;
+    toggleChaosTrigger('financial', low.id);
+    const high = addChaosTrigger('startup', 'Livrer trop tard', 60)!;
+    toggleChaosTrigger('startup', high.id);
+
+    render(<ChaosView />);
+    const headings = [...document.querySelectorAll('.chaos-card-header h3')].map((e) => e.textContent?.trim());
+    expect(headings[0]).toContain('Startup');
+    expect(headings[1]).toContain('Financial');
+    const focus = document.querySelector('.chaos-focus');
+    expect(focus?.textContent).toContain('Startup');
+    expect(focus?.textContent).toContain('60%');
+  });
+
+  it('keeps the compact principle add form behind a toggle', async () => {
+    const user = userEvent.setup();
+    addHabit('Gym', { chaosDimension: 'physical', chaosImpact: 30, chaosThresholdDays: 2 });
+    render(<ChaosView />);
+    expect(screen.queryByLabelText('Nouveau principe pour cette dimension')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '+ Ajouter un principe' }));
+    expect(screen.getByLabelText('Nouveau principe pour cette dimension')).toBeInTheDocument();
+  });
+
+  it('lets the user undo a boost marked as done', async () => {
+    const user = userEvent.setup();
+    addHabit('Gym', { chaosDimension: 'physical', chaosImpact: 30, chaosThresholdDays: 2 });
+    const boost = addChaosBoost('physical', 'Acheter des baskets', 15)!;
+    toggleChaosBoost(boost.id);
+    expect(boostReliefForDimension('physical')).toBe(15);
+
+    render(<ChaosView />);
+    expect(screen.getByText('Acheter des baskets')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Annuler Acheter des baskets comme fait' }));
+    expect(boostReliefForDimension('physical')).toBe(0);
+    expect(screen.getByRole('button', { name: 'Marquer Acheter des baskets comme fait' })).toBeInTheDocument();
+  });
+
+  it('checks a linked habit for today directly from its dimension card', async () => {
+    const user = userEvent.setup();
+    const habit = addHabit('Gym', { chaosDimension: 'physical', chaosImpact: 30, chaosThresholdDays: 2 });
+    const d = new Date();
+    const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    expect(getCheckIn(habit.id, today)).toBeUndefined();
+
+    render(<ChaosView />);
+    await user.click(screen.getByRole('button', { name: "Cocher Gym pour aujourd'hui" }));
+    expect(getCheckIn(habit.id, today)?.completed).toBe(true);
   });
 });

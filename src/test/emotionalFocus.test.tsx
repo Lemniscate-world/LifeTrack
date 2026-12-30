@@ -1,15 +1,16 @@
 /**
  * Per-emotion focus: name every emotion in a shock, dissect each one
- * (evolution, notes, estimation, coping, action items), tag daily notes
- * and plans per emotion — without losing anything on the way.
+ * (evolution, notes, estimation, coping), tag daily notes per emotion —
+ * without losing anything on the way.
  */
 import { describe, it, expect, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
 import {
   resetStore,
   addEmotionalEvent,
   upsertEmotionalCheck,
   getEmotionalChecks,
+  getEmotionalEvents,
   updateEmotionalEvent,
 } from '../store';
 import { todayKey } from '../dates';
@@ -52,14 +53,14 @@ describe('Emotion focus tabs', () => {
     const { container } = render(<EmotionalProcessingView />);
     expect(screen.getByRole('tab', { name: 'Toutes' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('tab', { name: /Honte/ }));
-    expect(screen.getByText('🔍 Honte — analyse')).toBeInTheDocument();
+    expect(screen.getByText('Honte — analyse')).toBeInTheDocument();
     // Estimation from the per-emotion fit (3 Honte points) inside the panel.
     expect(container.querySelector('.emotional-focus-est')).not.toBeNull();
     expect(container.querySelector('.emotional-focus-est')!.textContent).toContain('Demi-vie');
     // Switching focus swaps the panel.
     fireEvent.click(screen.getByRole('tab', { name: /Colère/ }));
-    expect(screen.getByText('🔍 Colère — analyse')).toBeInTheDocument();
-    expect(screen.queryByText('🔍 Honte — analyse')).toBeNull();
+    expect(screen.getByText('Colère — analyse')).toBeInTheDocument();
+    expect(screen.queryByText('Honte — analyse')).toBeNull();
   });
 
   it('lists notes tagged with the focused emotion', () => {
@@ -107,15 +108,60 @@ describe('Per-emotion tagging', () => {
     expect(check?.noteEmotions).toEqual(['Colère']);
   });
 
-  it('tags a plan with emotions from its card', () => {
+  it('keeps the focus panel free of action plans (feature removed)', () => {
     const ev = seedShock();
+    // Legacy payload: `plans` no longer exists on EmotionalEvent — the store
+    // must simply ignore it instead of rendering a ghost block.
     updateEmotionalEvent(ev.id, {
       plans: [{ id: 'p-1', title: 'Plan', steps: [{ id: 's-1', label: 'step', done: false }], createdAt: '2026-09-04T00:00:00.000Z' }],
-    });
+    } as unknown as Parameters<typeof updateEmotionalEvent>[1]);
     render(<EmotionalProcessingView />);
-    fireEvent.click(screen.getByTitle('Cibler ce plan sur « Honte »'));
-    // Focus shows it under targeted plans.
     fireEvent.click(screen.getByRole('tab', { name: /Honte/ }));
-    expect(focusPanel().textContent).toContain('Choses à faire (1)');
+    // No plan card, no plan-tagging chip, no legacy block anywhere.
+    expect(screen.queryByTitle('Cibler ce plan sur « Honte »')).toBeNull();
+    expect(focusPanel().textContent).not.toContain('Choses à faire');
+    expect(document.querySelector('.emotional-plans')).toBeNull();
+  });
+});
+
+describe('Quick daily check-in', () => {
+  it('records today\'s intensity in one click from the overview', () => {
+    const ev = seedShock();
+    render(<EmotionalProcessingView />);
+    const group = screen.getByRole('group', { name: /Intensité du jour pour Choc test/ });
+    fireEvent.click(within(group).getByRole('button', { name: '7' }));
+    const today = todayKey(new Date());
+    const check = getEmotionalChecks(ev.id).find((c) => c.date === today);
+    expect(check?.intensity).toBe(7);
+    // Per-emotion values seed from the event's emotions.
+    expect(check?.intensities).toEqual({ Honte: 7, Colère: 7 });
+    expect(screen.getByText('✓ 7/10')).toBeInTheDocument();
+  });
+
+  it('seeds day 1 at creation with the chosen initial intensity', () => {
+    render(<EmotionalProcessingView />);
+    fireEvent.click(screen.getByText('+ Nouvel événement / trauma'));
+    fireEvent.change(screen.getByPlaceholderText(/Titre — ex: Conflit avec X/), { target: { value: 'Nouveau choc' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Honte' }));
+    const range = screen.getByLabelText(/Intensité ressentie maintenant/) as HTMLInputElement;
+    fireEvent.change(range, { target: { value: '8' } });
+    fireEvent.click(screen.getByText('Créer'));
+
+    const ev = getEmotionalEvents().find((e) => e.title === 'Nouveau choc');
+    expect(ev).toBeDefined();
+    const today = todayKey(new Date());
+    const check = getEmotionalChecks(ev!.id).find((c) => c.date === today);
+    expect(check?.intensity).toBe(8);
+    expect(check?.intensities).toEqual({ Honte: 8 });
+  });
+
+  it('lists archived events and can restore them', async () => {
+    const ev = seedShock();
+    updateEmotionalEvent(ev.id, { archived: true });
+    render(<EmotionalProcessingView />);
+    expect(screen.getByText('Événements archivés (1)')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Restaurer'));
+    expect(getEmotionalEvents().find((e) => e.id === ev.id)?.archived).toBe(false);
+    await waitFor(() => expect(screen.queryByText('Événements archivés (1)')).toBeNull());
   });
 });

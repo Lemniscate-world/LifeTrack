@@ -7,7 +7,7 @@
 // quotes the user's own data (notes words, weekday rates) so nothing feels
 // generic. Pure module — fully unit-testable.
 
-import type { Habit, CheckIn, Protocol } from './types';
+import type { Habit, CheckIn } from './types';
 import { moodRank } from './correlations';
 
 export interface DeepInsight {
@@ -16,7 +16,7 @@ export interface DeepInsight {
   title: string;
   body: string;
   stat: string;
-  action?: { label: string; view: 'grid' | 'stats' | 'correlations' | 'history' | 'journal' | 'knowledge' | 'stacks' };
+  action?: { label: string; view: 'grid' | 'correlations' | 'history' | 'journal' };
   /** Concrete schedule: days to check, rendered as a mini calendar. */
   plan?: {
     label: string;
@@ -389,7 +389,7 @@ function detectDoseResponse(days: Map<string, DayRow>): DeepInsight[] {
     title: 'Effet dose : plus tu coches, mieux tu te sens',
     body: `Humeur moyenne selon le nombre d'habitudes faites dans la journée — ${parts.join(' · ')}. La relation est monotone : chaque coche compte, mais le passage de 0 à 1 est le plus rentable.`,
     stat: `${doses.flat().filter((_) => true).length} jours notés · monotone · seuil Δ≥0.3`,
-    action: { label: 'Voir stats', view: 'stats' },
+    action: { label: 'Ouvrir la grille', view: 'grid' },
   }];
 }
 
@@ -785,7 +785,7 @@ function detectFirstCheckEffect(checkIns: CheckIn[], days: Map<string, DayRow>):
     title: 'Ton premier coche tire toute la journée',
     body: `Les jours où tu coches quelque chose avant 10h, tu complètes ${Math.round(mean(early) * 100)}% de tes habitudes ; après 12h, seulement ${Math.round(mean(late) * 100)}%. L'effet premier coche est réel dans TES données — ancre une micro-habitude au réveil (2 min max) et le reste suit.`,
     stat: `n=${early.length}j vs ${late.length}j · Δ${Math.round(diff * 100)}pts · ${fmtP(p)}`,
-    action: { label: 'Voir stats', view: 'stats' },
+    action: { label: 'Ouvrir la grille', view: 'grid' },
   }];
 }
 
@@ -927,73 +927,6 @@ function detectWeeklyLoad(days: Map<string, DayRow>, today: Date): DeepInsight[]
     body: `Tes 3 meilleures semaines d'humeur ont un point commun : ${lo}–${hi} coches. En dessous, tu tournes à vide ; au-dessus de ${hi}, l'humeur ne monte plus. Utilise ${hi} comme plafond sain plutôt que comme plancher.${cur ? ` Cette semaine : ${cur.dones}.` : ''}`,
     stat: `${valid.length} semaines · zone ${lo}-${hi}`,
   }];
-}
-
-// ---------- 12. knowledge bridge: protocol → weakest habit ----------
-
-/**
- * Connects the Savoir (knowledge base) to the rest of the app: finds the
- * habit with the worst completion rate and matches an evidence-graded
- * protocol whose domain/keywords fit it, so Insights can say "here is WHAT
- * to do, from the science base" instead of only "here is what's wrong".
- */
-function detectKnowledgeBridge(
-  habits: Habit[],
-  days: Map<string, DayRow>,
-  today: Date,
-  protocols: Protocol[],
-): DeepInsight[] {
-  if (protocols.length === 0) return [];
-  const todayStr = today.toISOString().slice(0, 10);
-  // Rank active habits by 30-day completion rate, weakest first.
-  const scored = habits
-    .filter((h) => !h.archived)
-    .map((h) => {
-      let k = 0; let n = 0;
-      for (let i = 1; i <= 30; i++) {
-        const d = shiftDate(todayStr, -i);
-        const r = days.get(d);
-        if (!r || !r.tracked.has(h.id)) continue;
-        n++;
-        if (r.done.has(h.id)) k++;
-      }
-      return { h, rate: n >= 5 ? k / n : -1 }; // -1 = not enough data
-    })
-    .filter((s) => s.rate >= 0)
-    .sort((a, b) => a.rate - b.rate);
-  const weak = scored.slice(0, 3); // the three strugglers
-  if (weak.length === 0) return [];
-
-  const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  const out: DeepInsight[] = [];
-  const usedProtocols = new Set<string>();
-  for (const { h, rate } of weak) {
-    const hn = norm(h.name);
-    let best: Protocol | null = null;
-    let bestScore = 0;
-    for (const p of protocols) {
-      if (usedProtocols.has(p.id)) continue;
-      if (p.risky) continue;
-      let score = 0;
-      for (const kw of p.keywords ?? []) {
-        const nk = norm(kw);
-        if (nk.length >= 3 && (hn.includes(nk) || nk.includes(hn))) score += 3;
-      }
-      if ((p.habitSuggestions ?? []).some((s) => norm(s).includes(hn) || hn.includes(norm(s)))) score += 2;
-      if (score > bestScore) { bestScore = score; best = p; }
-    }
-    if (!best || bestScore === 0) continue;
-    usedProtocols.add(best.id);
-    out.push({
-      id: `know|${h.id}|${best.id}`,
-      icon: '📚',
-      title: `Le savoir pour "${h.name}" (${Math.round(rate * 100)}% de réussite)`,
-      body: `"${h.name}" est dans ton bas du classement. La base de connaissances contient un protocole gradué qui colle : « ${best.title} » — ${best.claim} Dosage concret : ${best.protocol}.${best.metric ? ` À mesurer : ${best.metric}.` : ''} Source : ${best.source}${best.evidenceLevel ? ` · niveau ${best.evidenceLevel}` : ''}.`,
-      stat: `${bestScore >= 5 ? 'match fort' : 'match partiel'} · ${norm(best.domain)} · ${rate >= 0 ? `${Math.round(rate * 100)}%` : 'n faible'}`,
-      action: { label: 'Ouvrir le Savoir', view: 'knowledge' },
-    });
-  }
-  return out.slice(0, 2);
 }
 
 // ---------- .ics export: the plan goes into any calendar ----------
@@ -1149,7 +1082,7 @@ function detectRegimeFlips(habits: Habit[], days: Map<string, DayRow>): DeepInsi
     title: `Régime changé : « ${f.a.name} » n'entraîne plus « ${f.b.name} »`,
     body: `Avant (6 semaines), faire « ${f.a.name} » s'accompagnait de « ${f.b.name} » ×${f.before.toFixed(1)} plus souvent que la normale. Sur les 2 dernières semaines : ×${f.after.toFixed(1)} — l'effet a disparu. Cause probable : la routine s'est mechanicalisée ou ton contexte a changé. Re-ancre-les explicitement (stack) ou accepte que le lien soit terminé.`,
     stat: `lift ×${f.before.toFixed(1)}→×${f.after.toFixed(1)} · fenêtres 45j vs 14j`,
-    action: { label: 'Voir stacks', view: 'stacks' as const },
+    action: { label: 'Ouvrir la grille', view: 'grid' as const },
   }];
 }
 
@@ -1503,7 +1436,7 @@ function detectGoalGradient(habits: Habit[], checkIns: CheckIn[], today: Date): 
     title: `Tu sprintes en fin de période (+${pct}%) — exploite-le`,
     body: `Sur 28 jours, ton taux de complétion grimpe de ${pct}% en 2e moitié (goal-gradient : l'effort accélère près du but — Hull, Kivetz). Au lieu de le subir, pilote-le : place UNE habitude dure dans les 7 derniers jours du mois, quand ton moteur est naturellement chaud.`,
     stat: `2e moitié ${Math.round((s2 / n2) * 100)}% vs 1re ${Math.round((s1 / n1) * 100)}% · ${fmtP(p)}`,
-    action: { label: 'Voir les stats', view: 'stats' },
+    action: { label: 'Ouvrir la grille', view: 'grid' },
   }];
 }
 
@@ -1532,7 +1465,6 @@ export function generateDeepInsights(
   moods: Record<string, string> = {},
   energies: Record<string, number> = {},
   today: Date = new Date(),
-  protocols: Protocol[] = [],
 ): DeepInsight[] {
   try {
     const days = buildDayTable(checkIns, moods, energies);
@@ -1553,7 +1485,6 @@ export function generateDeepInsights(
       ...detectIfThenLeverage(habits, days, today),
       ...detectWeeklyLoad(days, today),
       ...detectOwnWords(checkIns, today),
-      ...detectKnowledgeBridge(habits, days, today, protocols),
       ...detectPrimeWindows(habits, checkIns),
       ...detectRegimeFlips(habits, days),
       ...detectHabitRoi(habits, days),

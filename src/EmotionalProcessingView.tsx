@@ -1,6 +1,6 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { EMOTIONS_LIST, type EmotionalEvent } from './types';
-import { forecastEmotion, findHelpfulNotes, learnedHalfLives, compareEmotionalEvents, capacityTrendByEmotion, fitPerEmotion, perEmotionSeries, temporalPatterns, buildTherapistReport, checkStreak, buildEmotionalMemory, detectEmotionsFromText, parseActionPlan, suggestCoping, type TemporalPattern } from './emotionForecast';
+import { forecastEmotion, findHelpfulNotes, learnedHalfLives, compareEmotionalEvents, capacityTrendByEmotion, fitPerEmotion, perEmotionSeries, temporalPatterns, buildTherapistReport, checkStreak, buildEmotionalMemory, buildWeeklyReview, detectEmotionsFromText, suggestCoping, type TemporalPattern } from './emotionForecast';
 import type { EmotionForecast } from './emotionForecast';
 import {
   getEmotionalEvents,
@@ -15,6 +15,7 @@ import {
 } from './store';
 import { localReflection } from './localReflection';
 import { todayKey, toDateKey } from './dates';
+import Icon from './components/Icon';
 
 // Local civil date (never UTC): a check at 00:30 belongs to the new day.
 // The old UTC version silently filed night check-ins under yesterday.
@@ -49,6 +50,9 @@ export default function EmotionalProcessingView() {
   const [situation, setSituation] = useState('');
   const [emotions, setEmotions] = useState<string[]>([]);
   const [notes, setNotes] = useState('');
+  // Initial intensity at creation: seeds today's check so the curve starts on
+  // day 0 instead of waiting for a second visit.
+  const [initialIntensity, setInitialIntensity] = useState(5);
   const [aiFilling, setAiFilling] = useState(false);
   const [aiFillInfo, setAiFillInfo] = useState<string | null>(null);
 
@@ -115,16 +119,40 @@ export default function EmotionalProcessingView() {
     }
   };
 
-  // need subscribe to re-render on store changes
-  useMemo(() => {
+  // Re-render on store changes. useEffect (not useMemo): the subscription must
+  // be disposed on unmount, otherwise every visit leaks one listener.
+  useEffect(() => {
     const unsub = subscribe(() => setTick((t) => t + 1));
-    // trick: keep unsub reachable for cleanup via effect-like pattern - we use useState+subscribe without useEffect cleanup for brevity; instead handle with window
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     return unsub;
   }, []);
 
   const events = getEmotionalEvents().filter((e: EmotionalEvent) => !e.archived);
+  const archivedEvents = getEmotionalEvents().filter((e: EmotionalEvent) => e.archived);
   const selected = selectedId ? events.find((e: EmotionalEvent) => e.id === selectedId) ?? null : null;
+  const today = todayIso();
+  // Quick check-in: today's state per active event, at a glance.
+  const todayChecks = new Map(
+    events.map((ev) => [ev.id, getEmotionalChecks(ev.id).find((c) => c.date === today)]),
+  );
+  const checkedTodayCount = [...todayChecks.values()].filter(Boolean).length;
+  // Weekly review (7-day window ending today, archived events included so a
+  // resolution mid-week still counts in the bilan).
+  const weekly = (() => {
+    try {
+      return buildWeeklyReview(
+        getEmotionalEvents().map((e) => ({
+          emotions: e.emotions as string[],
+          checks: getEmotionalChecks(e.id).map((c) => ({
+            date: c.date,
+            intensity: c.intensity,
+            intensities: c.intensities,
+            note: c.note,
+          })),
+        })),
+        today,
+      );
+    } catch { return null; }
+  })();
   const allChecksForLearned = getEmotionalChecks();
   const learnedKey = allChecksForLearned.map((c) => `${c.eventId}:${c.date}:${c.intensity}`).join(',');
   const learned = useMemo(() => {
@@ -162,8 +190,28 @@ export default function EmotionalProcessingView() {
       emotions: emotions as EmotionalEvent['emotions'],
       notes: notes.trim() || undefined,
     });
-    setTitle(''); setSituation(''); setEmotions([]); setNotes(''); setShowForm(false);
+    // Seed today's check with the initial intensity (and per-emotion values so
+    // the per-emotion views have a starting point).
+    const perEmo: Record<string, number> = {};
+    for (const emo of emotions) perEmo[emo] = initialIntensity;
+    upsertEmotionalCheck(
+      ev.id,
+      todayIso(),
+      initialIntensity,
+      undefined,
+      Object.keys(perEmo).length ? perEmo : undefined,
+    );
+    setTitle(''); setSituation(''); setEmotions([]); setNotes(''); setInitialIntensity(5); setShowForm(false);
     setSelectedId(ev.id);
+  };
+
+  /** One-click daily check-in from the overview (no need to open the detail). */
+  const handleQuickCheck = (ev: EmotionalEvent, value: number) => {
+    const today = todayIso();
+    const existing = getEmotionalChecks(ev.id).find((c) => c.date === today);
+    const perEmo = existing?.intensities
+      ?? Object.fromEntries((ev.emotions as string[]).map((emo) => [emo, value]));
+    upsertEmotionalCheck(ev.id, today, value, existing?.note, perEmo, existing?.noteEmotions);
   };
 
   const toggleEmotion = (emo: string) => {
@@ -173,12 +221,122 @@ export default function EmotionalProcessingView() {
   return (
     <div className="emotional-view">
       <div className="emotional-header">
-        <h2>💭 Traitement Émotionnel</h2>
-        <p className="emotional-subtitle">
-          Un événement met du temps à s'éteindre. Associe les émotions ressenties, coche chaque jour avec l'intensité du jour,
-          et ajoute dans les notes ce qui t'aide à faire baisser la charge — tu verras la courbe fondre.
-        </p>
+        <div className="emotional-head-copy">
+          <span className="view-hero-icon"><Icon name="emotions" size={22} /></span>
+          <div>
+            <h2>Traitement émotionnel</h2>
+            <p className="emotional-subtitle">
+              Un événement met du temps à s'éteindre. Associe les émotions ressenties, coche chaque jour avec l'intensité du jour,
+              et ajoute dans les notes ce qui t'aide à faire baisser la charge — tu verras la courbe fondre.
+            </p>
+          </div>
+        </div>
+        {events.length > 0 && (
+          <div className="emotional-hero-stats">
+            <span className="emotional-stat">
+              <strong>{events.length}</strong> événement{events.length > 1 ? 's' : ''} suivi{events.length > 1 ? 's' : ''}
+            </span>
+            <span className="emotional-stat">
+              <strong>{checkedTodayCount}/{events.length}</strong> coché{checkedTodayCount > 1 ? 's' : ''} aujourd'hui
+            </span>
+            {archivedEvents.length > 0 && (
+              <span className="emotional-stat"><strong>{archivedEvents.length}</strong> archivé{archivedEvents.length > 1 ? 's' : ''}</span>
+            )}
+          </div>
+        )}
       </div>
+
+      {events.length > 0 && (
+        <section className="emotional-quick" aria-label="Check-in rapide du jour">
+          <div className="emotional-quick-head">
+            <h3><Icon name="activity" size={16} /> Check-in du jour</h3>
+            <span className="emotional-quick-progress">
+              {checkedTodayCount}/{events.length} coché{checkedTodayCount !== 1 ? 's' : ''} aujourd'hui
+            </span>
+          </div>
+          <p className="emotional-quick-hint">
+            Un clic sur l'intensité du moment suffit — pas besoin d'ouvrir le détail. Tu pourras préciser par émotion ensuite.
+          </p>
+          <div className="emotional-quick-list">
+            {events.map((ev) => {
+              const check = todayChecks.get(ev.id);
+              return (
+                <div key={ev.id} className={`emotional-quick-row${check ? ' done' : ''}`}>
+                  <button
+                    type="button"
+                    className="emotional-quick-title"
+                    onClick={() => setSelectedId(ev.id)}
+                    title="Ouvrir le détail de cet événement"
+                  >
+                    {ev.title}
+                  </button>
+                  <div className="emotional-quick-scale" role="group" aria-label={`Intensité du jour pour ${ev.title}`}>
+                    {Array.from({ length: 10 }, (_, i) => i + 1).map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        className={`emotional-quick-btn${check?.intensity === v ? ' active' : ''}`}
+                        aria-pressed={check?.intensity === v}
+                        title={`${v}/10`}
+                        onClick={() => handleQuickCheck(ev, v)}
+                      >
+                        {v}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="emotional-quick-state">{check ? `✓ ${check.intensity}/10` : 'à cocher'}</span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {weekly && (events.length > 0 || weekly.checkCount > 0) && (
+        <section className="emotional-weekly" aria-label="Revue de la semaine">
+          <div className="emotional-weekly-head">
+            <h3><Icon name="calendar" size={16} /> Revue de la semaine</h3>
+            <span className="emotional-weekly-range">{weekly.startDate} → {weekly.endDate}</span>
+          </div>
+          <div className="emotional-weekly-bars" role="img" aria-label="Intensité moyenne par jour sur 7 jours">
+            {weekly.days.map((d) => (
+              <div
+                key={d.date}
+                className={`emotional-weekly-day${d.checks > 0 ? ' has-data' : ''}`}
+                title={`${d.date} · ${d.avg !== null ? `${d.avg.toFixed(1)}/10` : '—'}`}
+              >
+                <div className="emotional-weekly-track">
+                  {d.avg !== null && <div className="emotional-weekly-fill" style={{ height: `${(d.avg / 10) * 100}%` }} />}
+                </div>
+                <span className="emotional-weekly-label">{Number(d.date.slice(8, 10))}</span>
+              </div>
+            ))}
+          </div>
+          {weekly.checkCount === 0 ? (
+            <p className="emotional-weekly-empty">Aucun check-in cette semaine — une seule coche suffit à relancer la courbe.</p>
+          ) : (
+            <>
+              <p className="emotional-weekly-stats">
+                {weekly.checkCount} check-in{weekly.checkCount !== 1 ? 's' : ''} · {weekly.eventCount} événement{weekly.eventCount !== 1 ? 's' : ''} suivi{weekly.eventCount !== 1 ? 's' : ''}
+                {weekly.avgIntensity !== null && ` · moyenne ${weekly.avgIntensity.toFixed(1)}/10`}
+                {weekly.notesCount > 0 && ` · ${weekly.notesCount} note${weekly.notesCount !== 1 ? 's' : ''}`}
+              </p>
+              <p className={`emotional-weekly-summary ${weekly.direction}`}>
+                {weekly.direction === 'improving' && <Icon name="trendDown" size={14} />}
+                {weekly.direction === 'worsening' && <Icon name="trendUp" size={14} />}
+                {weekly.direction === 'stable' && <Icon name="minus" size={14} />}
+                {weekly.direction === 'unknown' && <Icon name="info" size={14} />}
+                {weekly.summary}
+              </p>
+              {weekly.hardestEmotion && (
+                <p className="emotional-weekly-emotion">
+                  Émotion la plus chargée : <strong>{weekly.hardestEmotion.emotion}</strong> (moy. {weekly.hardestEmotion.avg.toFixed(1)}/10)
+                </p>
+              )}
+            </>
+          )}
+        </section>
+      )}
 
       <button className="btn btn-primary" onClick={() => setShowForm((v) => !v)}>
         {showForm ? 'Annuler' : '+ Nouvel événement / trauma'}
@@ -186,7 +344,7 @@ export default function EmotionalProcessingView() {
 
       {(learned.length > 0 || trends.length > 0) && (
         <div className="emotional-learned">
-          <h4>📏 Tes demi-vies apprises</h4>
+          <h4><Icon name="ruler" size={15} /> Tes demi-vies apprises</h4>
           <p className="emotional-learned-hint">Apprises sur tes événements passés — elles remplacent les moyennes de la littérature dans tes futures estimations.</p>
           <ul>
             {learned.map((l) => {
@@ -196,13 +354,13 @@ export default function EmotionalProcessingView() {
                   <strong>{l.emotion}</strong> : ≈{l.halfLifeDays < 10 ? l.halfLifeDays.toFixed(1) : Math.round(l.halfLifeDays)} j
                   <span className="emotional-learned-n"> ({l.events} événement{l.events !== 1 ? 's' : ''})</span>
                   {trend && trend.direction === 'growing' && (
-                    <span className="emotional-trend-badge up" title="Tes demi-vies raccourcissent : tu digères plus vite qu'avant"> 📈 capacité +</span>
+                    <span className="emotional-trend-badge up" title="Tes demi-vies raccourcissent : tu digères plus vite qu'avant"><Icon name="trendUp" size={12} /> capacité +</span>
                   )}
                   {trend && trend.direction === 'stable' && (
-                    <span className="emotional-trend-badge"> → stable</span>
+                    <span className="emotional-trend-badge"><Icon name="minus" size={12} /> stable</span>
                   )}
                   {trend && trend.direction === 'declining' && (
-                    <span className="emotional-trend-badge down" title="Tes demi-vies s'allongent : contexte plus dur ou soutien à renforcer"> 📉 à surveiller</span>
+                    <span className="emotional-trend-badge down" title="Tes demi-vies s'allongent : contexte plus dur ou soutien à renforcer"><Icon name="trendDown" size={12} /> à surveiller</span>
                   )}
                 </li>
               );
@@ -223,7 +381,7 @@ export default function EmotionalProcessingView() {
               disabled={aiFilling || situation.trim().length < 10}
               title="L'IA propose un titre, détecte les émotions et suggère des actions à partir de ta description et de ta mémoire émotionnelle"
             >
-              {aiFilling ? 'Analyse en cours…' : '✨ Remplir avec l\u2019IA'}
+              {aiFilling ? 'Analyse en cours…' : <><Icon name="sparkles" size={14} /> Remplir avec l\u2019IA</>}
             </button>
             {aiFillInfo && <span className="emotional-ai-fill-info">{aiFillInfo}</span>}
           </div>
@@ -240,6 +398,21 @@ export default function EmotionalProcessingView() {
             ))}
           </div>
           <textarea placeholder="Notes — choses à faire pour diminuer l'intensité (optionnel)" value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
+          <div className="emotional-initial">
+            <label htmlFor="emotional-initial-range">
+              Intensité ressentie maintenant : <strong>{initialIntensity}/10</strong>
+            </label>
+            <input
+              id="emotional-initial-range"
+              type="range"
+              min={1}
+              max={10}
+              step={1}
+              value={initialIntensity}
+              onChange={(e) => setInitialIntensity(Number(e.target.value))}
+            />
+            <span className="emotional-initial-hint">Le jour 1 est ainsi déjà coché — la courbe démarre tout de suite.</span>
+          </div>
           <button className="btn btn-primary" onClick={handleCreate}>Créer</button>
         </div>
       )}
@@ -285,11 +458,11 @@ export default function EmotionalProcessingView() {
                   {checks.length === 0
                     ? 'aucun jour coché — cliquez pour commencer'
                     : `${checks.length} jour${checks.length !== 1 ? 's' : ''} coché${checks.length !== 1 ? 's' : ''} · dernière intensité ${last ? `${last.intensity}/10` : '—'} · moy ${avg}`}
-                  {(() => { const s = checkStreak(checks, todayIso()); return s >= 2 ? ` · 🔥 ${s} j d'affilée` : ''; })()}
+                  {(() => { const s = checkStreak(checks, todayIso()); return s >= 2 ? <>{' · '}<Icon name="flame" size={12} /> {s} j d'affilée</> : null; })()}
                   {mini && mini.daysRemaining !== null && ` · ≈${mini.daysRemaining} j restants`}
-                  {mini && mini.relapsed && ' · ⚠️ rechute'}
+                  {mini && mini.relapsed && <>{' · '}<Icon name="alert" size={12} /> rechute</>}
                 </div>
-                {ev.notes && <p className="emotional-card-notes">📝 {ev.notes}</p>}
+                {ev.notes && <p className="emotional-card-notes"><Icon name="note" size={12} /> {ev.notes}</p>}
                 {!isOpen && <div className="emotional-card-open">Voir la courbe, la prévision et cocher aujourd'hui →</div>}
               </div>
             );
@@ -298,6 +471,39 @@ export default function EmotionalProcessingView() {
 
         {selected && <EventDetail key={selected.id} event={selected} onClose={() => setSelectedId(null)} />}
       </div>
+
+      {archivedEvents.length > 0 && (
+        <details className="emotional-archived">
+          <summary><Icon name="archive" size={14} /> <span>Événements archivés ({archivedEvents.length})</span></summary>
+          <ul>
+            {archivedEvents.map((ev) => {
+              const checks = getEmotionalChecks(ev.id).sort((a, b) => a.date.localeCompare(b.date));
+              const peak = checks.reduce((m, c) => Math.max(m, c.intensity), 0);
+              const last = checks[checks.length - 1];
+              return (
+                <li key={ev.id} className="emotional-archived-row">
+                  <div className="emotional-archived-info">
+                    <strong>{ev.title}</strong>
+                    <span className="emotional-archived-meta">
+                      {ev.emotions.join(', ')}
+                      {checks.length > 0 && ` · pic ${peak}/10 · ${checks.length} j suivis`}
+                      {last && ` · dernière intensité ${last.intensity}/10 (${last.date})`}
+                    </span>
+                  </div>
+                  <div className="emotional-archived-actions">
+                    <button className="btn btn-sm btn-ghost" onClick={() => updateEmotionalEvent(ev.id, { archived: false })}>
+                      Restaurer
+                    </button>
+                    <button className="btn btn-sm btn-ghost" onClick={() => { if (confirm('Supprimer définitivement ?')) deleteEmotionalEvent(ev.id); }}>
+                      ✕
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </details>
+      )}
     </div>
   );
 }
@@ -322,90 +528,6 @@ function EventDetail({ event, onClose }: { event: EmotionalEvent; onClose: () =>
   // Emotion tags for the daily note being written (sticky across checks).
   const [noteEmoTags, setNoteEmoTags] = useState<string[]>([]);
   const effEmo: Record<string, number> = emoIntensities;
-
-  const [planLoading, setPlanLoading] = useState(false);
-  const [planError, setPlanError] = useState<string | null>(null);
-
-  const handleNoteToPlan = async () => {
-    const seed = (event.notes ?? '').trim() || event.situation.trim();
-    if (!seed || planLoading) return;
-    setPlanLoading(true);
-    setPlanError(null);
-    try {
-      const memory = buildEmotionalMemory(
-        getEmotionalEvents().map((e) => ({
-          id: e.id,
-          title: e.title,
-          emotions: e.emotions as string[],
-          createdAt: e.createdAt,
-          archived: e.archived,
-          notes: e.notes,
-          checks: getEmotionalChecks(e.id).map((c) => ({ date: c.date, intensity: c.intensity, note: c.note })),
-        })),
-        event.id,
-      );
-      const content =
-        `Événement émotionnel « ${event.title} » (${event.emotions.join(', ')}) : ${event.situation}\n` +
-        `Intention notée par l'utilisateur : « ${seed} »\n` +
-        (memory ? `\n${memory}\n` : '') +
-        `Transforme cette intention en plan d'action pas à pas, en tenant compte des épisodes passés (démarche qui avait aidé, rythme de digestion observé). ` +
-        `IMPORTANT : titre ET étapes entièrement en français (l'utilisateur est francophone — aucun mot d'anglais). ` +
-        `Réponds en JSON strict avec exactement ces clés : "title" (titre court du plan, en français) et "steps" (tableau de 3 à 5 micro-étapes concrètes, ordonnées, chacune faisable en moins de 30 minutes, en français).`;
-      const isTauriEnv = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-      if (!isTauriEnv) throw new Error('no-tauri');
-      const { invoke } = await import('@tauri-apps/api/core');
-      const prefs = getPreferences();
-      const raw = await invoke<string>('journal_analyze', {
-        content,
-        personality: 'strategist',
-        summaryJson: '',
-        model: prefs.aiModel || null,
-        provider: prefs.aiProvider || 'auto',
-        apiKey: prefs.aiApiKey || '',
-      });
-      const parsed = parseActionPlan(raw);
-      if (!parsed) throw new Error('bad-shape');
-      const plan: import('./types').EmotionalActionPlan = {
-        id: crypto.randomUUID(),
-        title: parsed.title,
-        sourceNote: seed.slice(0, 200),
-        steps: parsed.steps.map((label) => ({ id: crypto.randomUUID(), label, done: false })),
-        createdAt: new Date().toISOString(),
-      };
-      updateEmotionalEvent(event.id, { plans: [...(event.plans ?? []), plan] });
-    } catch {
-      setPlanError("Plan impossible pour l'instant (IA indisponible et aucun fournisseur dans Réglages → IA).");
-    } finally {
-      setPlanLoading(false);
-    }
-  };
-
-  const togglePlanStep = (planId: string, stepId: string) => {
-    try {
-      const plans = (event.plans ?? []).map((p) => p.id === planId
-        ? { ...p, steps: p.steps.map((s) => (s.id === stepId ? { ...s, done: !s.done } : s)) }
-        : p);
-      updateEmotionalEvent(event.id, { plans });
-    } catch { /* best-effort */ }
-  };
-
-  const togglePlanEmotion = (planId: string, emo: string) => {
-    try {
-      const plans = (event.plans ?? []).map((p) => {
-        if (p.id !== planId) return p;
-        const cur = p.emotions ?? [];
-        const next = cur.includes(emo) ? cur.filter((e) => e !== emo) : [...cur, emo].slice(0, 6);
-        return { ...p, emotions: next.length > 0 ? next : undefined };
-      });
-      updateEmotionalEvent(event.id, { plans });
-    } catch { /* best-effort */ }
-  };
-
-  const deletePlan = (planId: string) => {
-    try {
-      updateEmotionalEvent(event.id, { plans: (event.plans ?? []).filter((p) => p.id !== planId) });
-    } catch { /* best-effort */ }
-  };
 
   const [noteReplies, setNoteReplies] = useState<Record<string, { loading: boolean; text: string }>>({});
 
@@ -597,7 +719,7 @@ function EventDetail({ event, onClose }: { event: EmotionalEvent; onClose: () =>
       </div>
       <p className="emotional-detail-situation">{event.situation}</p>
       {event.closureNote && (
-        <p className="emotional-closure-done" title="Phrase de sens écrite à la clôture">🕊️ Ce que ça m'a appris : « {event.closureNote} »</p>
+        <p className="emotional-closure-done" title="Phrase de sens écrite à la clôture"><Icon name="heart" size={14} /> Ce que ça m'a appris : « {event.closureNote} »</p>
       )}
       <div className="emotional-detail-emotions">
         {event.emotions.map((emo) => <span key={emo} className="emotional-chip small active">{emo}</span>)}
@@ -655,20 +777,18 @@ function EventDetail({ event, onClose }: { event: EmotionalEvent; onClose: () =>
               onClick={() => setFocusEmotion(focusEmotion === emo ? null : emo)}
               title={`Analyser « ${emo} » seule : évolution, notes, estimation, coping, actions`}
             >
-              🔍 {emo}
+              {emo}
             </button>
           ))}
         </div>
       )}
       {focusEmotion && (
         <EmotionFocusPanel
-          event={event}
           focus={focusEmotion}
           checks={checks}
           strip={days}
           perEmotionFits={perEmotionFits}
           copingTracks={copingTracks}
-          togglePlanStep={togglePlanStep}
           onUnfocus={() => setFocusEmotion(null)}
         />
       )}
@@ -681,65 +801,6 @@ function EventDetail({ event, onClose }: { event: EmotionalEvent; onClose: () =>
           rows={2}
           onBlur={() => { if (editNotes !== event.notes) updateEmotionalEvent(event.id, { notes: editNotes }); }}
         />
-      </div>
-
-      <div className="emotional-plans">
-        <h4>🪜 Plans d'action</h4>
-        {(event.plans ?? []).length === 0 && (
-          <p className="emotional-plans-hint">Transforme ta note en plan pas à pas — l'IA tient compte de tes épisodes passés.</p>
-        )}
-        {(event.plans ?? []).map((plan) => {
-          const done = plan.steps.filter((s) => s.done).length;
-          return (
-            <div key={plan.id} className="emotional-plan">
-              <div className="emotional-plan-head">
-                <strong>{plan.title}</strong>
-                <span className="emotional-plan-progress">{done}/{plan.steps.length}</span>
-                <button
-                  className="btn btn-sm btn-ghost"
-                  onClick={() => { if (confirm('Supprimer ce plan ?')) deletePlan(plan.id); }}
-                  title="Supprimer le plan"
-                >
-                  ✕
-                </button>
-              </div>
-              {plan.sourceNote && <p className="emotional-plan-source">Depuis : « {plan.sourceNote} »</p>}
-              <div className="plan-emo-tags" title="Émotions ciblées par ce plan (vide = global)">
-                {(event.emotions as string[]).map((emo) => (
-                  <button
-                    key={emo}
-                    type="button"
-                    className={`emotional-chip small${(plan.emotions ?? []).includes(emo) ? ' active' : ''}`}
-                    onClick={() => togglePlanEmotion(plan.id, emo)}
-                    title={(plan.emotions ?? []).includes(emo) ? `Retirer « ${emo} » de ce plan` : `Cibler ce plan sur « ${emo} »`}
-                  >
-                    {emo}
-                  </button>
-                ))}
-              </div>
-              <div className="emotional-plan-bar"><div style={{ width: `${plan.steps.length ? Math.round((done / plan.steps.length) * 100) : 0}%` }} /></div>
-              <ul className="emotional-plan-steps">
-                {plan.steps.map((s) => (
-                  <li key={s.id}>
-                    <label>
-                      <input type="checkbox" checked={s.done} onChange={() => togglePlanStep(plan.id, s.id)} />
-                      <span className={s.done ? 'emotional-plan-step-done' : ''}>{s.label}</span>
-                    </label>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          );
-        })}
-        <button
-          className="btn btn-sm btn-ghost"
-          onClick={handleNoteToPlan}
-          disabled={planLoading || !((event.notes ?? '').trim() || event.situation.trim())}
-          title="L'IA découpe ta note en micro-étapes faisables, en s'appuyant sur ta mémoire émotionnelle"
-        >
-          {planLoading ? 'Plan en cours…' : '✨ Transformer ma note en plan d\u2019action'}
-        </button>
-        {planError && <p className="emotional-ai-error">{planError}</p>}
       </div>
 
       <div className="emotional-today-check">
@@ -820,10 +881,10 @@ function EventDetail({ event, onClose }: { event: EmotionalEvent; onClose: () =>
 
       {forecast && (
         <div className="emotional-forecast">
-          <h4>🔮 Estimation — jours restants</h4>
+          <h4><Icon name="target" size={15} /> Estimation — jours restants</h4>
           {forecast.relapsed && (
             <p className="emotional-relapse">
-              ⚠️ Rebond détecté : l'intensité est repartie à la hausse. L'estimation repart du rebond
+              <Icon name="alert" size={14} /> Rebond détecté : l'intensité est repartie à la hausse. L'estimation repart du rebond
               ({forecast.fitStartDate}) au lieu de moyenner à travers la cassure.
             </p>
           )}
@@ -834,7 +895,7 @@ function EventDetail({ event, onClose }: { event: EmotionalEvent; onClose: () =>
             </p>
           ) : forecast.daysRemaining === 0 ? (
             <p className="emotional-forecast-done">
-              ✅ Seuil déjà atteint — l'intensité est retombée à un niveau résiduel. Tu peux archiver l'événement quand tu veux.
+              <Icon name="check" size={14} /> Seuil déjà atteint — l'intensité est retombée à un niveau résiduel. Tu peux archiver l'événement quand tu veux.
             </p>
           ) : (
             <>
@@ -856,7 +917,7 @@ function EventDetail({ event, onClose }: { event: EmotionalEvent; onClose: () =>
           {resolvable && (
             <div className="emotional-resolve">
               <p>
-                🕊️ Intensité résiduelle depuis {checks.slice(-3)[0]?.date} — l'événement semble digéré.
+                <Icon name="heart" size={14} /> Intensité résiduelle depuis {checks.slice(-3)[0]?.date} — l'événement semble digéré.
                 Avant de l'archiver, une phrase de sens : mettre des mots sur ce que ça t'a appris accélère la résolution (bien plus que cocher).
               </p>
               <input
@@ -891,7 +952,7 @@ function EventDetail({ event, onClose }: { event: EmotionalEvent; onClose: () =>
           )}
           {forecast.rumination && (
             <p className="emotional-rumination-note" title="L'humiliation décroît vite puis rumine : la courbe suit une lente traîne avec des micro-pics de replay (soirs j+2, j+5)">
-              🌀 Mode rumination : décroissance rapide puis lente traîne — des micro-pics le soir sont normaux, pas des rechutes.
+              <Icon name="info" size={13} /> Mode rumination : décroissance rapide puis lente traîne — des micro-pics le soir sont normaux, pas des rechutes.
             </p>
           )}
         </div>
@@ -899,7 +960,7 @@ function EventDetail({ event, onClose }: { event: EmotionalEvent; onClose: () =>
 
       {copingTracks.length > 0 && (
         <div className="emotional-coping">
-          <h4>🧭 Pistes de coping adaptées</h4>
+          <h4><Icon name="compass" size={15} /> Pistes de coping adaptées</h4>
           <p className="emotional-coping-hint">
             {(event.emotions as string[]).includes('Humiliation')
               ? 'Humiliation = blessure externe + injustice : ça se répare vers l\u2019extérieur (limites, lien choisi), pas en te jugeant.'
@@ -918,7 +979,7 @@ function EventDetail({ event, onClose }: { event: EmotionalEvent; onClose: () =>
 
       {helpfulNotes.length > 0 && (
         <div className="emotional-helpful">
-          <h4>💡 Ce qui a fait baisser (à réappliquer)</h4>
+          <h4><Icon name="lightbulb" size={15} /> Ce qui a fait baisser (à réappliquer)</h4>
           <p className="emotional-helpful-hint">Notes écrites juste avant une baisse ≥ 2 pts — corrélation, pas preuve. À retester délibérément.</p>
           <ul>
             {helpfulNotes.map((h) => (
@@ -935,7 +996,7 @@ function EventDetail({ event, onClose }: { event: EmotionalEvent; onClose: () =>
 
       {compareCandidates.length > 0 && (
         <div className="emotional-compare">
-          <h4>🔄 Comparer à un épisode passé du même type</h4>
+          <h4><Icon name="refresh" size={15} /> Comparer à un épisode passé du même type</h4>
           <select
             className="emotional-compare-select"
             value={compareId ?? ''}
@@ -974,9 +1035,9 @@ function EventDetail({ event, onClose }: { event: EmotionalEvent; onClose: () =>
                 <span>{comparison.pastDaysToCalm !== null ? `≈${comparison.pastDaysToCalm} j` : '—'}</span>
               </div>
               <p className="emotional-compare-verdict">
-                {comparison.verdict === 'faster' && `📈 Tu digères ${comparison.halfLifeDeltaPct}% plus vite que cet épisode passé — ta capacité progresse.`}
-                {comparison.verdict === 'slower' && `📉 Cet épisode met ${comparison.halfLifeDeltaPct !== null ? Math.abs(comparison.halfLifeDeltaPct) : ''}% plus de temps à fondre — qu'est-ce qui diffère (contexte, soutien, sommeil) ? Note-le.`}
-                {comparison.verdict === 'similar' && '➡️ Trajectoire comparable à l\u2019épisode passé — même rythme, mêmes leviers.'}
+                {comparison.verdict === 'faster' && `Tu digères ${comparison.halfLifeDeltaPct}% plus vite que cet épisode passé — ta capacité progresse.`}
+                {comparison.verdict === 'slower' && `Cet épisode met ${comparison.halfLifeDeltaPct !== null ? Math.abs(comparison.halfLifeDeltaPct) : ''}% plus de temps à fondre — qu'est-ce qui diffère (contexte, soutien, sommeil) ? Note-le.`}
+                {comparison.verdict === 'similar' && 'Trajectoire comparable à l\u2019épisode passé — même rythme, mêmes leviers.'}
                 {comparison.verdict === 'unknown' && 'Pas assez de recul des deux côtés pour comparer les vitesses.'}
               </p>
             </div>
@@ -1001,7 +1062,7 @@ function EventDetail({ event, onClose }: { event: EmotionalEvent; onClose: () =>
 
       {timePatterns && (timePatterns.peakDow !== null || timePatterns.peakHour !== null) && (
         <div className="emotional-temporal">
-          <h4>🕐 Quand ça pique le plus</h4>
+          <h4><Icon name="clock" size={15} /> Quand ça pique le plus</h4>
           <p>
             {timePatterns.peakDow !== null && (
               <>Pics (≥7/10) concentrés le <strong>{['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'][timePatterns.peakDow]}</strong> ({timePatterns.peakDowCount}×). </>
@@ -1016,7 +1077,7 @@ function EventDetail({ event, onClose }: { event: EmotionalEvent; onClose: () =>
 
       <div className="emotional-export">
         <button className="btn btn-sm btn-ghost" onClick={handleExportTherapist} title="Génère un résumé lisible pour un professionnel">
-          📄 Exporter pour mon thérapeute (.md)
+          <Icon name="download" size={14} /> Exporter pour mon thérapeute (.md)
         </button>
       </div>
 
@@ -1048,7 +1109,7 @@ function EventDetail({ event, onClose }: { event: EmotionalEvent; onClose: () =>
               )}
             </div>
             {noteReplies[c.id]?.text && (
-              <p className="emotional-note-reply">🤖 {noteReplies[c.id]!.text}</p>
+              <p className="emotional-note-reply"><Icon name="bot" size={14} /> {noteReplies[c.id]!.text}</p>
             )}
           </div>
         ))}
@@ -1057,14 +1118,12 @@ function EventDetail({ event, onClose }: { event: EmotionalEvent; onClose: () =>
   );
 }
 
-function EmotionFocusPanel({ event, focus, checks, strip, perEmotionFits, copingTracks, togglePlanStep, onUnfocus }: {
-  event: EmotionalEvent;
+function EmotionFocusPanel({ focus, checks, strip, perEmotionFits, copingTracks, onUnfocus }: {
   focus: string;
   checks: ReturnType<typeof getEmotionalChecks>;
   strip: { iso: string }[];
   perEmotionFits: ReturnType<typeof fitPerEmotion>;
   copingTracks: ReturnType<typeof suggestCoping>;
-  togglePlanStep: (planId: string, stepId: string) => void;
   onUnfocus: () => void;
 }) {
   const series = perEmotionSeries(checks, focus);
@@ -1073,12 +1132,10 @@ function EmotionFocusPanel({ event, focus, checks, strip, perEmotionFits, coping
   const fit = perEmotionFits.find((p) => p.emotion === focus);
   const taggedNotes = checks.filter((c) => c.note && (c.noteEmotions ?? []).includes(focus));
   const coping = copingTracks.filter((c) => c.emotion === focus);
-  const targetedPlans = (event.plans ?? []).filter((p) => (p.emotions ?? []).includes(focus));
-  const globalPlans = (event.plans ?? []).filter((p) => !(p.emotions ?? []).length);
   return (
     <div className="emotional-focus-panel" role="tabpanel" aria-label={`Analyse de ${focus}`}>
       <div className="emotional-focus-head">
-        <h4>🔍 {focus} — analyse</h4>
+        <h4><Icon name="search" size={15} /> <span>{focus} — analyse</span></h4>
         <button type="button" className="btn btn-sm btn-ghost" onClick={onUnfocus} title="Revenir à la vue d'ensemble">
           Toutes
         </button>
@@ -1144,50 +1201,6 @@ function EmotionFocusPanel({ event, focus, checks, strip, perEmotionFits, coping
           </ul>
         </div>
       )}
-
-      <div className="emotional-focus-block">
-        <h5>Choses à faire ({targetedPlans.length + globalPlans.length})</h5>
-        {targetedPlans.length === 0 && globalPlans.length === 0 && (
-          <p className="empty-hint">Aucun plan pour l'instant — tagge un plan existant avec « {focus} » ou transforme ta note en plan.</p>
-        )}
-        {targetedPlans.map((plan) => (
-          <div key={plan.id} className="emotional-plan emotional-plan-targeted">
-            <div className="emotional-plan-head">
-              <strong>{plan.title}</strong>
-              <span className="emotional-plan-progress">{plan.steps.filter((s) => s.done).length}/{plan.steps.length}</span>
-            </div>
-            <ul className="emotional-plan-steps">
-              {plan.steps.map((s) => (
-                <li key={s.id}>
-                  <label>
-                    <input type="checkbox" checked={s.done} onChange={() => togglePlanStep(plan.id, s.id)} />
-                    <span className={s.done ? 'emotional-plan-step-done' : ''}>{s.label}</span>
-                  </label>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
-        {globalPlans.map((plan) => (
-          <div key={plan.id} className="emotional-plan">
-            <div className="emotional-plan-head">
-              <strong>{plan.title}</strong>
-              <span className="emotional-coping-tag" title="Plan global : utile pour toutes les émotions">global</span>
-              <span className="emotional-plan-progress">{plan.steps.filter((s) => s.done).length}/{plan.steps.length}</span>
-            </div>
-            <ul className="emotional-plan-steps">
-              {plan.steps.map((s) => (
-                <li key={s.id}>
-                  <label>
-                    <input type="checkbox" checked={s.done} onChange={() => togglePlanStep(plan.id, s.id)} />
-                    <span className={s.done ? 'emotional-plan-step-done' : ''}>{s.label}</span>
-                  </label>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
-      </div>
     </div>
   );
 }

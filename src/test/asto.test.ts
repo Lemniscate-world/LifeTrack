@@ -138,6 +138,19 @@ describe('missions.suggestMissionsFromSky', () => {
     expect(sun!.quota).toBeGreaterThanOrEqual(1);
   });
 
+  it('keeps the current Sun transit in the top 10 even when many in-progress windows compete (R116 guard, 2026-12-23)', () => {
+    const suggestions = suggestMissionsFromSky({
+      habits: [habit('h1')],
+      checkIns: [],
+      weakDomains: [],
+      existingMissions: [],
+      now: new Date('2026-12-23T12:00:00Z'),
+      transitHorizonDays: 120,
+    });
+    expect(suggestions.length).toBe(10);
+    expect(suggestions.some((s) => s.key.startsWith('transit:sun:'))).toBe(true);
+  });
+
   it('flags transits on weak domains as autoCreate', () => {
     const suggestions = suggestMissionsFromSky({
       habits: [habit('h1')],

@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import type { Habit, Note, CheckIn, Mantra, UserPreferences } from './types';
+import type { Habit, Note, CheckIn, Mantra, UserPreferences, Capacity, CapacityRating } from './types';
 import { isPartialCheckIn, MAX_SUB_HABITS, MAX_IF_THEN } from './types';
-import { selfCompassionFor } from './selfCompassion';
 import { dateKeyFromParts } from './dates';
 import ViewTabs, { type ViewKey } from './components/ViewTabs';
 import {
@@ -74,65 +73,39 @@ import {
   getPreferences,
   updatePreferences,
   getActiveChallenges,
-  getFeeds,
-  getProtocols,
-  getIngestedSources,
-  applyFeedIngest,
-  getDismissedRecs,
-  getObsidianNotes,
   getEmotionalEvents,
   getEmotionalChecks,
   getChaosDimensions,
   toggleChaosTrigger,
   autoArchiveGhosts,
 } from './store';
-import { computeStreakStats, computeCompletionRate, computeWeightedScore, trackingStart, monthlyGoalStreak, monthlyGoalHistory } from './stats';
-import { Heatmap, Sparkline } from './Heatmap';
-import { StacksView } from './StacksView';
-import SkillsView from './SkillsView';
+import { computeStreakStats, computeCompletionRate, monthlyGoalStreak, monthlyGoalHistory } from './stats';
 import { DraggableHabitRow } from './components/DraggableHabitRow';
-import { CapacitiesSummary } from './components/CapacitiesSummary';
 import { DragDropContext, Droppable } from '@hello-pangea/dnd';
 import './App.css';
 import ChaosView from './ChaosView';
 import AchievementsView from './AchievementsView';
 import PrinciplesView from './PrinciplesView';
 import EmotionalProcessingView from './EmotionalProcessingView';
-import MantraView from './MantraView';
 import SettingsView from './SettingsView';
 import ShortcutsHelp from './ShortcutsHelp';
-import ExperimentsView from './ExperimentsView';
-import SupplementsView from './SupplementsView';
-import JournalView from './JournalView';
-import UrgeSurfingView from './UrgeSurfingView';
 import UrgeQuickSos from './components/UrgeQuickSos';
-import ProjectsView from './ProjectsView';
-import KnowledgeView from './KnowledgeView';
-import ObsidianView from './ObsidianView';
-import AstoView from './AstoView';
-import { syncVault } from './vaultSync';
 import CorrelationsView from './CorrelationsView';
 import { playCompletionSound, playLevelUpSound } from './audio';
-import OnboardingHelp from './OnboardingHelp';
 // (Mood view removed — emotional state is tracked via the 'emotional' chaos dimension.)
-import { generateInsights } from './recommendations';
-import { computeCorrelationAnalysis } from './correlations';
-import PsychoanalysisView from './PsychoanalysisView';
-import LeversView from './LeversView';
 import { computeXp, levelForXp, rankForLevel } from './gamification';
 import Confetti from './Confetti';
 import { getDailyEntryMantra, todayStr, shouldShowMantraNotification, markMantraNotificationShown, MANTRA_DOMAINS, sendSystemNotification } from './mantras';
 import { buildMorningPrincipleBody, buildEveningPrincipleBody } from './principleReminders';
 import { buildMemoryReminder, buildOnThisDay } from './memories';
-import { runFeedCycle, pickFetcher, enrichWithAi } from './autoIngest';
 import { runAutoAsto } from './astoEngine';
-import { runAutoKnowledge } from './knowledgeEngine';
-import { rotateRecommendations } from './recRotation';
 import { orderHabitsByCheckTime, checkTimeByHabit, formatCheckTime } from './checkOrder';
 import { generateDeepInsights, type DeepInsight } from './deepInsights';
 import InsightsHubView from './InsightsHubView';
-import GraphsView from './GraphsView';
-import { topInsights } from './insights';
+import LogoMark from './components/Logo';
+import Icon from './components/Icon';
+import { getDimensionAccent } from './chaosDimensions';
+import AiSuggestions from './components/AiSuggestions';
 
 // Detected at module load (window is always present in browser and Tauri).
 // In test environments this is false. Module-level constant is acceptable
@@ -194,8 +167,8 @@ const DEFAULT_CATEGORIES = [
   const [newHabitChaosThreshold, setNewHabitChaosThreshold] = useState<number>(2);
   const [newHabitChaosPerWeek, setNewHabitChaosPerWeek] = useState<number>(7);
   const [checkIns, setCheckIns] = useState<Map<string, Map<number, boolean>>>(new Map());
-  // All check-ins across all months/habits — needed by the Statistics view to
-  // compute lifetime streaks (best, longest gap, etc.).
+  // All check-ins across all months/habits — needed by Insights and helpers.
+  // Used for lifetime streaks, stalled detection and monthly-goal tooltips.
   const [allCheckIns, setAllCheckIns] = useState<CheckIn[]>([]);
   const [darkMode, setDarkMode] = useState(() => {
     // v0.3.2: Read from preferences (survives reinstall), fall back to legacy localStorage
@@ -300,7 +273,6 @@ const DEFAULT_CATEGORIES = [
   const [savedMsg, setSavedMsg] = useState('');
   // Shortcuts help + toast
   const [showShortcuts, setShowShortcuts] = useState(false);
-  const [showOnboarding, setShowOnboarding] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Gamification: level-up celebration (confetti + toast)
@@ -647,14 +619,14 @@ const DEFAULT_CATEGORIES = [
 
   // Apply theme class to <html> for CSS variable overrides
   useEffect(() => {
-    const classes = ['theme-ocean', 'theme-forest', 'theme-sunset', 'theme-rose', 'theme-mono', 'theme-midnight', 'theme-emerald', 'theme-bw', 'theme-graph'];
+    const classes = ['theme-ocean', 'theme-forest', 'theme-sunset', 'theme-rose', 'theme-mono', 'theme-midnight', 'theme-emerald', 'theme-bw'];
     document.documentElement.classList.remove(...classes);
     if (theme) document.documentElement.classList.add(theme);
     updatePreferences({ theme });
     try { localStorage.setItem('lifetrack-theme', theme); } catch { /* nop */ }
   }, [theme]);
 
-  const themes = ['', 'theme-ocean', 'theme-forest', 'theme-sunset', 'theme-rose', 'theme-mono', 'theme-midnight', 'theme-emerald', 'theme-bw', 'theme-graph'];
+  const themes = ['', 'theme-ocean', 'theme-forest', 'theme-sunset', 'theme-rose', 'theme-mono', 'theme-midnight', 'theme-emerald', 'theme-bw'];
   const themeLabels = ['Default', 'Ocean', 'Forest', 'Sunset', 'Rose', 'Mono', 'Midnight', 'Emerald', 'Noir & Blanc', 'Graphes'];
   function cycleTheme() {
     const idx = themes.indexOf(theme);
@@ -791,8 +763,8 @@ const DEFAULT_CATEGORIES = [
       // Tab switching: Ctrl+1..9 + Ctrl+0
       if (ctrl && e.key >= '0' && e.key <= '9') {
         e.preventDefault();
-        // NOTE: 'graphs' then 'supplements' are appended (not inserted) so Ctrl+1..9 mappings above never shift.
-        const tabs: string[] = ['settings', 'grid', 'stats', 'stacks', 'skills', 'insights', 'chaos', 'principles', 'emotions', 'mantras', 'experiments', 'journal', 'achievements', 'urges', 'psycho', 'projects', 'knowledge', 'obsidian', 'asto', 'graphs', 'supplements'];
+        // Ctrl order = nav order (Statistics, Skills, Urges Book, Stacks removed)
+        const tabs: string[] = ['settings', 'grid', 'insights', 'chaos', 'emotions', 'principles', 'achievements', 'correlations'];
         const idx = e.key === '0' ? 0 : parseInt(e.key, 10);
         const viewKey = tabs[idx] as typeof view;
         if (viewKey) setView(viewKey);
@@ -887,99 +859,11 @@ const DEFAULT_CATEGORIES = [
     return subscribe(update);
   }, [year, month]);
 
-  // --- Permanent automated ingestion loop (v0.6.1) ---
-  // While LifeTrack runs, its curated feeds refresh by themselves on a schedule,
-  // are re-structured by the local AI (best-effort), and enrich the knowledge
-  // library — nothing to paste, nothing to click. Skipped in the test runner so
-  // the suite never touches the network.
-  useEffect(() => {
-    if (import.meta.env?.MODE === 'test') return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setInterval> | null = null;
-
-    const run = async () => {
-      try {
-        if (cancelled) return;
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-        const prefs = getPreferences();
-        if (prefs.autoIngestEnabled === false) return;
-        const feeds = getFeeds().filter((f) => f.enabled);
-        if (feeds.length === 0) return;
-        const fetcher = await pickFetcher();
-        const outcome = await runFeedCycle(feeds, getProtocols(), getIngestedSources(), fetcher, new Date());
-        if (cancelled) return;
-        const { outcome: enriched } = await enrichWithAi(outcome, {
-          enabled: prefs.ingestAiEnabled !== false,
-          model: prefs.aiModel,
-          provider: prefs.aiProvider,
-          apiKey: prefs.aiApiKey,
-        });
-        if (!cancelled) applyFeedIngest(enriched);
-        // Sky-driven asto goals: weak-domain transits become asto goals by themselves.
-        if (!cancelled) runAutoAsto();
-        // Zero-touch knowledge: adopt the top suggested protocols (create habits).
-        if (!cancelled) runAutoKnowledge();
-      } catch {
-        // Best-effort: a failed feed must never break the app.
-      }
-    };
-
-    run();
-    const hours = Math.max(1, getPreferences().autoIngestIntervalHours ?? 6);
-    timer = setInterval(run, hours * 60 * 60 * 1000);
-
-    return () => {
-      cancelled = true;
-      if (timer) clearInterval(timer);
-    };
-  }, []);
-
-  // --- Zero-touch Obsidian vault sync (READ-ONLY, v0.7.0) ---
-  // Runs app-wide (not only when the Obsidian view is open): once at startup,
-  // then every 10 minutes. Never writes to the vault; only LifeTrack's local
-  // store receives copies of new/changed notes.
-  useEffect(() => {
-    if (import.meta.env?.MODE === 'test') return;
-    let cancelled = false;
-    const sync = async () => {
-      try {
-        const prefs = getPreferences();
-        if (!prefs.obsidianAutoSync || !prefs.obsidianVaultPath) return;
-        await syncVault(prefs.obsidianVaultPath, getObsidianNotes(), {
-          exclude: prefs.obsidianExcludeFolders,
-          mirrorDeletions: prefs.obsidianMirrorDeletions === true,
-        });
-      } catch {
-        // Best-effort: a failed vault read must never break the app.
-      }
-    };
-    const startup = setTimeout(sync, 5000);
-    const interval = setInterval(sync, 10 * 60 * 1000);
-    return () => {
-      cancelled = true;
-      clearTimeout(startup);
-      clearInterval(interval);
-      void cancelled;
-    };
-  }, []);
-
-  // --- Zero-touch knowledge engine: register Windows logon start by default ---
-  // so the ingestion loop keeps running even when LifeTrack is not open.
-  useEffect(() => {
-    if (import.meta.env?.MODE === 'test') return;
-    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && getPreferences().autostartEnabled !== false) {
-      void import('@tauri-apps/api/core')
-        .then(({ invoke }) => invoke('set_autostart', { enabled: true }))
-        .catch(() => { /* best-effort */ });
-    }
-  }, []);
-
   // --- Zero-touch mission engine: create weak-domain transit missions once ---
-  // at startup, even when the feed loop is offline or disabled.
+  // at startup, even when offline or disabled elsewhere.
   useEffect(() => {
     if (import.meta.env?.MODE === 'test') return;
     runAutoAsto();
-    runAutoKnowledge();
   }, []);
 
   // Gamification: detect level-ups on every store change and celebrate.
@@ -1312,7 +1196,7 @@ const DEFAULT_CATEGORIES = [
     }
   }
 
-  // --- Streak & Statistics helpers ---
+  // --- Grid helpers (streaks, monthly goals) ---
 //
 // Stats are computed from the persistent, persisted `bestStreak` / `longestGap`
 // fields on each Habit (kept up-to-date by store.recalculateHabitRecords()).
@@ -1324,20 +1208,6 @@ const DEFAULT_CATEGORIES = [
   // rates for 7/30/90/365-day windows, and a weighted score.
   // Habits that act as stack PARENTS (some other habit hangs off them)
   const stackParentIds = useMemo(() => new Set(habits.map((h) => h.stackParent).filter(Boolean) as string[]), [habits]);
-
-  // Self-compassion breaks (Neff): habits missed ≥2 days get kindness, not
-  // a punishing ring. computeMissedStreak reads the live store; `habits` is
-  // a fresh array on every store notification so this stays reactive.
-  const compassionBreaks = useMemo(() => {
-    const now = new Date();
-    return habits
-      .filter((h) => !h.archived)
-      .map((h) => ({ habit: h, missed: computeMissedStreak(h, now) }))
-      .filter((x) => x.missed >= 2)
-      .sort((a, b) => b.missed - a.missed)
-      .slice(0, 3)
-      .map((x) => ({ habit: x.habit, missed: x.missed, brk: selfCompassionFor(x.habit.name, x.missed)! }));
-  }, [habits]);
 
   // Low-mood doux mode: today's depression ≥ threshold → suggest the gentle
   // path (expand subs) and surface the si-alors plans exactly when needed.
@@ -1375,44 +1245,19 @@ const DEFAULT_CATEGORIES = [
 
   const habitStats = useMemo(() => {    const now = new Date();
     return habits.map((habit) => {
-      // Prefer the persisted record (kept in sync by store) to stay consistent
-      // with what gets shown after a reload. Fall back to a live compute when
-      // the record hasn't been written yet (shouldn't happen in practice).
+      // Current streak + monthly goal streak (grid badges/tooltips).
       const stats = computeStreakStats(habit, allCheckIns, now);
       const current = stats.current;
-      const longest = stats.best;
-      const longestGap = stats.longestGap;
-      const totalChecks = stats.totalCompleted;
-
-      const completion7d = computeCompletionRate(habit, allCheckIns, 7, now);
-      const completion30d = computeCompletionRate(habit, allCheckIns, 30, now);
-      const completion90d = computeCompletionRate(habit, allCheckIns, 90, now);
-      const completion365d = computeCompletionRate(habit, allCheckIns, 365, now);
-      const score = computeWeightedScore(habit, allCheckIns, now);
       // Consecutive months with the monthly goal met (goal column streak).
       const monthlyStreak = monthlyGoalStreak(habit, allCheckIns, now);
       // Last 6 months at a glance (✅ met / ❌ raté / · non suivi) for the 🌙 tooltip.
       const monthlyHistory = monthlyGoalHistory(habit, allCheckIns, 6, now);
-      // Days since tracking started (for reliability indicator)
-      const start = trackingStart(habit, allCheckIns);
-      const trackingDays = start
-        ? Math.max(1, Math.ceil((now.getTime() - start.getTime()) / 86400000))
-        : 0;
 
       return {
         habitId: habit.id,
         habitName: habit.name,
         habitColor: habit.color,
         currentStreak: current,
-        longestStreak: longest,
-        longestGap,
-        totalChecks,
-        completion7d,
-        completion30d,
-        completion90d,
-        completion365d,
-        score,
-        trackingDays,
         monthlyStreak,
         monthlyHistory,
       };
@@ -1456,7 +1301,7 @@ const DEFAULT_CATEGORIES = [
   const deepInsights = useMemo((): DeepInsight[] => {
     try {
       const allData = exportAllData();
-      return generateDeepInsights(habits, allCheckIns, allData.moods ?? {}, allData.energies ?? {}, new Date(), getProtocols());
+      return generateDeepInsights(habits, allCheckIns, allData.moods ?? {}, allData.energies ?? {}, new Date());
     } catch { return []; }
   }, [habits, allCheckIns]);
 
@@ -1535,35 +1380,6 @@ const DEFAULT_CATEGORIES = [
     return list;
   }, [orderedHabits, showArchivedEffective, habitSearch, effectiveGridFilter, isCurrentMonth, checkIns, todayDay, habitStats, stalledIds]);
 
-  // --- ONE directive: the single highest-leverage action for TODAY ---
-  const todayDirective = useMemo((): { icon: string; text: string } | null => {
-    const t = new Date().toISOString().slice(0, 10);
-    // 0. Vigilance day today? → arm the coping plan (abstinence habits).
-    for (const c of deepInsights) {
-      if (!c.plan || c.plan.kind !== 'risk') continue;
-      const hid = c.id.split('|')[1];
-      if (!hid || !c.plan.dates.includes(t)) continue;
-      const name = habits.find((h) => h.id === hid)?.name ?? 'ton habitude';
-      const cue = c.plan.ifThen ?? '';
-      return { icon: '🛡️', text: `Aujourd'hui est un jour à risque pour « ${name} ». ${cue}` };
-    }
-    // 1. A planned day for today? → check it.
-    for (const c of deepInsights) {
-      if (!c.plan) continue;
-      const hid = c.id.split('|')[1];
-      if (!hid || !c.plan.dates.includes(t)) continue;
-      const name = habits.find((h) => h.id === hid)?.name ?? 'ton habitude';
-      return { icon: '🎯', text: `Aujourd'hui = jour planifié : coche « ${name} ». C'est LE geste du plan.` };
-    }
-    // 2. Streak at risk? → its mitigation.
-    const risk = deepInsights.find((c) => c.id.startsWith('streakrisk'));
-    if (risk) return { icon: risk.icon, text: risk.body.split('. ').slice(0, 2).join('.') + '.' };
-    // 3. Interference? → avoid the cannibal pair today.
-    const inter = deepInsights.find((c) => c.id.startsWith('cannibal'));
-    if (inter) return { icon: inter.icon, text: inter.title.replace('Interférence : ', '') + ' — décale la seconde aujourd\'hui.' };
-    return null;
-  }, [deepInsights, habits]);
-
   return (
     <div className="app">
       {showLevelUp && <Confetti message={levelUpLabel} />}
@@ -1586,34 +1402,7 @@ const DEFAULT_CATEGORIES = [
       {/* Navbar — minimal */}
       <nav className="navbar" aria-label="Main navigation">
         <span className="logo">
-          <svg className="logo-icon" width="28" height="28" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-            {/* Outer ring — represents the cycle of habit formation */}
-            <circle cx="24" cy="24" r="21" stroke="url(#logoRing)" strokeWidth="3" fill="none" opacity="0.5" />
-            {/* Inner circle — the daily commitment */}
-            <circle cx="24" cy="24" r="14" stroke="url(#logoInner)" strokeWidth="2" fill="none" />
-            {/* Ascending path — progress, growth, streak building */}
-            <path d="M10 30 L17 22 L21 25 L27 15 L31 18 L37 8" stroke="url(#logoLine)" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" fill="none" />
-            {/* Checkmark — completion, satisfaction */}
-            <circle cx="24" cy="24" r="5" fill="url(#logoDot)" />
-            <defs>
-              <linearGradient id="logoRing" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stopColor="#818cf8" />
-                <stop offset="100%" stopColor="#6366f1" />
-              </linearGradient>
-              <linearGradient id="logoInner" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stopColor="#a78bfa" />
-                <stop offset="100%" stopColor="#7c3aed" />
-              </linearGradient>
-              <linearGradient id="logoLine" x1="0" y1="1" x2="1" y2="0">
-                <stop offset="0%" stopColor="#34d399" />
-                <stop offset="100%" stopColor="#10b981" />
-              </linearGradient>
-              <radialGradient id="logoDot" cx="0.4" cy="0.35">
-                <stop offset="0%" stopColor="#fbbf24" />
-                <stop offset="100%" stopColor="#f59e0b" />
-              </radialGradient>
-            </defs>
-          </svg>
+          <LogoMark size={30} />
           <span className="logo-text">
             <span className="logo-life">Life</span><span className="logo-track">Track</span>
           </span>
@@ -1651,11 +1440,6 @@ const DEFAULT_CATEGORIES = [
               }}>Restore from Backup</button>
             </div>
           </div>
-          <button className="btn-icon" onClick={() => setShowOnboarding(true)} title="How to use LifeTrack" aria-label="Open tutorial">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 015.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/>
-            </svg>
-          </button>
           <button className="btn-icon" onClick={() => setDarkMode(!darkMode)} title="Toggle dark mode" aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/>
@@ -1811,7 +1595,7 @@ const DEFAULT_CATEGORIES = [
                     >
                       ⚡ Compact
                     </button>
-                    <UrgeQuickSos onGoToUrges={() => setView('urges')} />
+                    <UrgeQuickSos />
                 {habits.length > 0 && (
                 <button
                   className={`btn btn-sm ${showArchivedEffective ? 'btn-primary' : 'btn-ghost'}`}
@@ -1912,41 +1696,6 @@ const DEFAULT_CATEGORIES = [
                 );
               })()}
               {(() => {
-                // Discovery card, collapsed to one line: the seed runs silently
-                // at boot, but a permanent 3-line banner is visual noise.
-                // Shown until explicitly acknowledged (persisted pref).
-                // Hidden in minimal mode.
-                if (gridMinimal) return null;
-                let prefs: { outingGuardSeeded?: boolean; depressionProtocolSeeded?: boolean; wellbeingNewSeen?: boolean };
-                try { prefs = getPreferences(); } catch { return null; }
-                if ((!prefs.outingGuardSeeded && !prefs.depressionProtocolSeeded) || prefs.wellbeingNewSeen) return null;
-                return (
-                  <details className="grid-banner discovery-banner" role="status">
-                    <summary className="doux-banner-text" style={{ cursor: 'pointer' }}>
-                      <strong>🌱 Nouveautés installées</strong>
-                      <span> — garde-fou sorties + protocole dépression (détails ici)</span>
-                    </summary>
-                    <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
-                      <span style={{ fontSize: '0.82rem' }}>Garde-fou « sorties impromptues » (Chaos → Structurel → Principes) + protocole jour dépression en 6 phases.</span>
-                      <button
-                        className="btn btn-sm btn-primary"
-                        onClick={() => setView('principles')}
-                        title="Voir les principes et le protocole"
-                      >
-                        Voir
-                      </button>
-                      <button
-                        className="btn btn-sm btn-ghost"
-                        onClick={() => updatePreferences({ wellbeingNewSeen: true })}
-                        title="Ne plus afficher"
-                      >
-                        OK, compris
-                      </button>
-                    </div>
-                  </details>
-                );
-              })()}
-              {(() => {
                 const storageErr = getLastStorageError();
                 if (!storageErr) return null;
                 return (
@@ -2038,126 +1787,107 @@ const DEFAULT_CATEGORIES = [
                   )}
                 </div>
               )}
-              {!gridMinimal && compassionBreaks.length > 0 && (
-                <div className="grid-banner compassion-banner" role="status">
-                  {compassionBreaks.filter((x) => x.brk.mode !== 'dormant').map(({ habit, missed, brk }) => (
-                    <div key={habit.id} className="compassion-break compassion-lapse">
-                      <p className="compassion-title">{brk.title}</p>
-                      <ul className="compassion-phrases">
-                        {brk.phrases.map((p, i) => <li key={i}>{p}</li>)}
-                      </ul>
-                      <p className="compassion-cta">{brk.cta}</p>
-                      {(habit.subHabits?.length ?? 0) > 0 && !expandedSubs.includes(habit.id) && (
-                        <button
-                          className="btn btn-sm btn-ghost"
-                          onClick={() => setExpandedSubs((prev) => [...prev, habit.id])}
-                          title={`Voir les options douces de ${habit.name}`}
-                        >
-                          Voir mes options douces ({missed}j manqués)
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                  {(() => {
-                    // Paused habits share ONE folded line (was one line each).
-                    const paused = compassionBreaks.filter((x) => x.brk.mode === 'dormant');
-                    if (paused.length === 0) return null;
-                    return (
-                      <details className="compassion-break compassion-dormant">
-                        <summary className="compassion-title" style={{ cursor: 'pointer' }}>
-                          💤 {paused.length} en pause — {paused.map((d) => `${d.habit.name} (${d.missed}j)`).join(' · ')}
-                        </summary>
-                        {paused.map(({ habit, brk }) => (
-                          <div key={habit.id} style={{ marginTop: '0.4rem' }}>
-                            <p className="compassion-title">{brk.title}</p>
-                            <ul className="compassion-phrases">
-                              {brk.phrases.map((p, i) => <li key={i}>{p}</li>)}
-                            </ul>
-                            <p className="compassion-cta">{brk.cta}</p>
-                          </div>
-                        ))}
-                      </details>
-                    );
-                  })()}
-                </div>
-              )}
               {(() => {
-                // Principles checklist: same checkbox gestures as habits — every
-                // trigger is checkable right here (cocher = tenu, décocher =
-                // violé). Never hidden, even in minimal mode.
-                let dims: { id: string; name: string; triggers: { id: string; label: string; weight: number; active: boolean }[] }[];
+                // Principles checklist: same checkbox gestures as habits —
+                // cocher = tenu (réduit le chaos), décocher = violé (l'augmente).
+                // Each chip shows the linked dimension + signed impact.
+                let dims: {
+                  id: string; name: string; accent: string;
+                  triggers: { id: string; label: string; weight: number; active: boolean }[];
+                }[];
                 try {
                   dims = getChaosDimensions().map((d) => ({
                     id: d.id,
                     name: d.name,
+                    accent: getDimensionAccent(d.id),
                     triggers: (d.triggers ?? []).map((t) => ({ id: t.id, label: t.label, weight: t.weight, active: t.active })),
                   }));
                 } catch {
                   return null;
                 }
-                const allTriggers = dims.flatMap((d) => d.triggers.map((t) => ({ ...t, dimId: d.id, dimName: d.name })));
+                const allTriggers = dims.flatMap((d) =>
+                  d.triggers.map((t) => ({ ...t, dimId: d.id, dimName: d.name, dimAccent: d.accent })),
+                );
+                if (allTriggers.length === 0) return null;
+                const held = allTriggers.filter((t) => t.active);
                 const violated = allTriggers.filter((t) => !t.active);
-                if (allTriggers.length === 0) {
-                  return null;
-                }
-                if (violated.length === 0) {
-                  return (
-                    <div className="grid-banner principles-strip principles-clean" role="status">
-                      <span className="principles-strip-icon">🛡️</span>
-                      <div className="doux-banner-text">
-                        <span>Principes tenus</span>
+                const heldPct = Math.min(100, held.reduce((s, t) => s + t.weight, 0));
+                const violatedPct = Math.min(100, violated.reduce((s, t) => s + t.weight, 0));
+                const isClean = violated.length === 0;
+                const holdAllViolated = () => {
+                  for (const t of violated) toggleChaosTrigger(t.dimId, t.id);
+                };
+                return (
+                  <div
+                    className={`grid-banner principles-strip${isClean ? ' principles-clean' : ''}`}
+                    role="status"
+                  >
+                    <div className="principles-strip-head">
+                      <span className="principles-strip-icon">
+                        <Icon name={isClean ? 'shield' : 'principles'} size={17} />
+                      </span>
+                      <div className="doux-banner-text principles-strip-text">
+                        <strong>
+                          {isClean
+                            ? 'Principes tenus'
+                            : `${violated.length} principe${violated.length > 1 ? 's' : ''} violé${violated.length > 1 ? 's' : ''}`}
+                        </strong>
+                        <span className="principles-strip-summary">
+                          {isClean
+                            ? `−${heldPct}% de chaos · ${held.length} tenu${held.length > 1 ? 's' : ''}`
+                            : `+${violatedPct}% de chaos`
+                              + (held.length > 0 ? ` · ${held.length} tenu${held.length > 1 ? 's' : ''} (−${heldPct}%)` : '')}
+                        </span>
                       </div>
-                      <div className="principles-grid-checks">
-                        {allTriggers.map((t) => (
-                          <label key={t.id} className="principles-grid-check is-held" title={`${t.dimName} · +${t.weight}% si violé`}>
-                            <input
-                              type="checkbox"
-                              checked
-                              onChange={() => toggleChaosTrigger(t.dimId, t.id)}
-                              aria-label={`Marquer ${t.label} comme violé`}
-                            />
-                            <span>{t.label}</span>
-                          </label>
-                        ))}
-                      </div>
+                      {!isClean && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary principles-strip-hold-all"
+                          onClick={holdAllViolated}
+                          title="Marquer tous les principes comme tenus aujourd'hui"
+                        >
+                          <Icon name="check" size={13} /> Tout tenir
+                        </button>
+                      )}
                       <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={() => setView('chaos')}
+                        title="Ouvrir le Chaos pour voir l'impact de chaque principe par dimension"
+                      >
+                        Voir Chaos
+                      </button>
+                      <button
+                        type="button"
                         className="btn btn-sm btn-ghost"
                         onClick={() => setView('principles')}
-                        title="Ouvrir les principes"
+                        title="Gérer les principes (ajouter, renommer, routines)"
                       >
                         Principes →
                       </button>
                     </div>
-                  );
-                }
-                const total = Math.min(100, violated.reduce((s, v) => s + v.weight, 0));
-                return (
-                  <div className="grid-banner principles-strip" role="status">
-                    <span className="principles-strip-icon">⚡</span>
-                    <div className="doux-banner-text">
-                      <strong>{violated.length} principe{violated.length > 1 ? 's' : ''} violé{violated.length > 1 ? 's' : ''} (+{total}%)</strong>
-                      <span> — {violated.slice(0, 3).map((v) => `${v.label} (${v.dimName})`).join(' · ')}{violated.length > 3 ? ` · +${violated.length - 3}` : ''}</span>
-                    </div>
                     <div className="principles-grid-checks">
                       {allTriggers.map((t) => (
-                        <label key={t.id} className={`principles-grid-check${t.active ? ' is-held' : ' is-violated'}`} title={`${t.dimName} · +${t.weight}% si violé`}>
+                        <label
+                          key={t.id}
+                          className={`principles-grid-check${t.active ? ' is-held' : ' is-violated'}`}
+                          title={`${t.dimName} · ${t.weight > 0 ? (t.active ? `tenu : −${t.weight}% de chaos` : `violé : +${t.weight}% de chaos`) : 'poids 0 : ancre de routine, sans impact chaos'}`}
+                        >
                           <input
                             type="checkbox"
                             checked={t.active}
                             onChange={() => toggleChaosTrigger(t.dimId, t.id)}
                             aria-label={`Marquer ${t.label} comme ${t.active ? 'violé' : 'tenu'}`}
                           />
-                          <span>{t.label}</span>
+                          <span className="pgc-dot" style={{ background: t.dimAccent }} aria-hidden="true" />
+                          <span className="pgc-label">{t.label}</span>
+                          <span className="pgc-dim">{t.dimName}</span>
+                          <span className={`pgc-weight${t.weight === 0 ? ' is-zero' : ''}`}>
+                            {t.weight === 0 ? '0%' : `${t.active ? '−' : '+'}${t.weight}%`}
+                          </span>
                         </label>
                       ))}
                     </div>
-                    <button
-                      className="btn btn-sm btn-ghost"
-                      onClick={() => setView('chaos')}
-                      title="Ouvrir le Chaos pour recocher après réparation"
-                    >
-                      Voir
-                    </button>
                   </div>
                 );
               })()}
@@ -2994,112 +2724,8 @@ const DEFAULT_CATEGORIES = [
           )}
         </div>
 
-      ) : view === 'stats' ? (
-        <>
-          {/* Statistics View */}
-          <div className="stats-container">
-            {habits.length === 0 ? (
-              <p className="stats-empty">Add habits to see statistics.</p>
-            ) : (
-              <table className="stats-table">
-                <thead>
-                  <tr>
-                    <th>Habit</th>
-                    <th>Score</th>
-                    <th>Current</th>
-                    <th>Best</th>
-                    <th>Gap</th>
-                    <th>7d</th>
-                    <th>30d</th>
-                    <th>90d</th>
-                    <th>365d</th>
-                    <th>Total</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {habitStats.map((stat) => (
-                    <tr key={stat.habitId}>
-                      <td className="stats-habit-name">
-                        <span
-                          className="stats-color-dot"
-                          style={{ backgroundColor: stat.habitColor }}
-                        />
-                        {stat.habitName}
-                      </td>
-                      <td className="stats-number stats-score">
-                        <span className="score-value">{stat.score}</span>
-                      </td>
-                      <td className="stats-number stats-streak">
-                        {stat.currentStreak > 0 ? (
-                          <span className="streak-badge">{stat.currentStreak}d</span>
-                        ) : (
-                          <span className="streak-zero">--</span>
-                        )}
-                      </td>
-                      <td className="stats-number">
-                        {stat.longestStreak}d
-                        {stat.longestStreak > 0 && (
-                          <span className="stats-best-tag" title="All-time best"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></span>
-                        )}
-                      </td>
-                      <td className="stats-number stats-gap">
-                        {stat.longestGap > 0 ? `${stat.longestGap}d` : '—'}
-                      </td>
-                      <td className="stats-number">{stat.trackingDays >= 7 ? `${stat.completion7d}%` : '—'}</td>
-                      <td className="stats-number">{stat.trackingDays >= 14 ? `${stat.completion30d}%` : '—'}</td>
-                      <td className="stats-number">{stat.trackingDays >= 30 ? `${stat.completion90d}%` : '—'}</td>
-                      <td className="stats-number">{stat.trackingDays >= 60 ? `${stat.completion365d}%` : '—'}</td>
-                      <td className="stats-number">{stat.totalChecks}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-
-            {/* Per-habit heatmaps + sparklines for visual context */}
-            {habits.length > 0 && (
-              <div className="stats-heatmaps">
-                <h3 className="stats-section-title">Activity (last 365 days)</h3>
-                <p className="stats-section-hint">
-                  Pastel cells = completed days. Grey outline = explicit miss. Pale = before tracking started.
-                </p>
-                {habits.map((habit) => (
-                  <div key={habit.id} className="stats-heatmap-row">
-                    <div className="stats-heatmap-label">
-                      <span
-                        className="stats-color-dot"
-                        style={{ backgroundColor: habit.color }}
-                      />
-                      <span className="stats-heatmap-name">{habit.name}</span>
-                    </div>
-                    <div className="stats-heatmap-and-spark">
-                      <Heatmap habit={habit} checkIns={allCheckIns} />
-                      <Sparkline habit={habit} checkIns={allCheckIns} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* Life Aspect Ratings (Capacities) — v0.3.2 */}
-            <CapacitiesSummary habits={habits} allCheckIns={allCheckIns} />
-          </div>
-        </>
-      ) : view === 'stacks' ? (
-        <StacksView
-          checkIns={allCheckIns}
-          habits={habits}
-          onSetParent={(childId, parentId, when) => {
-            if (parentId) linkHabitToParentStore(childId, parentId, when ?? 'after');
-            else unlinkHabitFromParentStore(childId);
-          }}
-        />
       ) : view === 'insights' ? (
-        <InsightsHubRoute habits={habits} checkIns={allCheckIns} deepInsights={deepInsights} todayDirective={todayDirective} onView={(newView) => setView(newView)} />
-      ) : view === 'graphs' ? (
-        <GraphsView habits={habits} checkIns={allCheckIns} archivedHabits={archivedHabits} deepInsights={deepInsights} />
-      ) : view === 'mantras' ? (
-        <MantraView />
+        <InsightsHubRoute habits={habits} checkIns={allCheckIns} onView={(newView) => setView(newView)} />
       ) : view === 'achievements' ? (
         <AchievementsView />
       ) : view === 'settings' ? (
@@ -3129,44 +2755,11 @@ const DEFAULT_CATEGORIES = [
                 if (!habitCount) { alert('Backup is empty.'); return; }
                 if (!window.confirm(`Restore ${habitCount} habits + ${checkinCount} check-ins from file backup?\n\nExisting habits with the same name will be merged, not duplicated.`)) return;
                 const result = mergeImportedData(parsed);
-                const suppMsg = result.supplementsImported > 0
-                  ? `, ${result.supplementsImported} supplements + ${result.supplementLogsImported} intake days restored`
-                  : '';
-                alert(`Restore successful: ${result.habitsCreated} habits added, ${result.checkInsRestored} check-ins restored${suppMsg}.`);
+                alert(`Restore successful: ${result.habitsCreated} habits added, ${result.checkInsRestored} check-ins restored.`);
               }).catch((e) => alert('Restore failed: ' + e))
             ).catch((e) => alert('Restore failed: ' + e));
           }}
-          onViewMantras={() => setView('mantras')}
         />
-      ) : view === 'skills' ? (
-        <SkillsView />
-      ) : view === 'experiments' ? (
-        <ExperimentsView />
-      ) : view === 'supplements' ? (
-        <SupplementsView />
-      ) : view === 'urges' ? (
-        <UrgeSurfingView />
-      ) : view === 'journal' ? (
-        <JournalView />
-      ) : view === 'psycho' ? (
-        <div className="psycho-window">
-          <div className="psycho-window-header">
-            <h2>🧠 Psychoanalyse</h2>
-            <p className="journal-subtitle">
-              Vos mécanismes psychologiques vus à travers plusieurs écoles, et ce qui fonctionne pour vous.
-            </p>
-          </div>
-          <PsychoanalysisView />
-          <LeversView />
-        </div>
-      ) : view === 'projects' ? (
-        <ProjectsView />
-      ) : view === 'knowledge' ? (
-        <KnowledgeView />
-      ) : view === 'obsidian' ? (
-        <ObsidianView />
-      ) : view === 'asto' ? (
-        <AstoView />
       ) : view === 'correlations' ? (
         <CorrelationsView />
       ) : view === 'principles' ? (
@@ -3174,7 +2767,7 @@ const DEFAULT_CATEGORIES = [
       ) : view === 'emotions' ? (
         <EmotionalProcessingView />
       ) : (
-        <ChaosView />
+        <ChaosView onNavigate={setView} />
       )}
       </div>
 
@@ -3697,81 +3290,65 @@ const DEFAULT_CATEGORIES = [
         </div>
       )}
 
-      {/* Onboarding tutorial */}
-      {showOnboarding && <OnboardingHelp onDismiss={() => setShowOnboarding(false)} />}
-
     </div>
   );
 }
 
-// --- Insights Hub Route : nouvelle partie Insights (refonte complete) ---
-// Fusionne recos + deep + correlations top en 1 hub range.
-// L'ancien InsightsView reste plus bas (compat, non utilise par la nav).
+// --- Insights route : moteur réel computeInsights (src/insightsReal.ts) ---
+// La route ne transmet que les données brutes du store ; tous les calculs
+// (fenêtres fermées, séries, tests, liens fiables) vivent dans insightsReal.ts.
 function InsightsHubRoute({
   habits,
   checkIns,
-  deepInsights,
-  todayDirective,
   onView,
 }: {
   habits: Habit[];
   checkIns: CheckIn[];
-  deepInsights: DeepInsight[];
-  todayDirective: { icon: string; text: string } | null;
-  onView: (v: 'grid' | 'stats' | 'correlations' | 'journal' | 'knowledge' | 'stacks') => void;
+  onView: (v: 'grid' | 'correlations') => void;
 }) {
   const [storeTick, setStoreTick] = useState(0);
   useEffect(() => subscribe(() => setStoreTick((t) => t + 1)), []);
 
-  const { recommendations, generatedAt } = useMemo(() => {
+  const snapshot = useMemo((): {
+    moods: Record<string, string>;
+    energies: Record<string, number>;
+    concentrations: Record<string, number>;
+    depressions: Record<string, number>;
+    capacities: Capacity[];
+    capacityRatings: CapacityRating[];
+  } => {
+    void habits;
+    void checkIns;
+    void storeTick;
     try {
       const allData = exportAllData();
-      return generateInsights(habits, checkIns, new Date(), allData.moods ?? {}, {
-        urges: allData.urges ?? [],
+      return {
+        moods: allData.moods ?? {},
+        energies: allData.energies ?? {},
+        concentrations: allData.concentrations ?? {},
+        depressions: allData.depressions ?? {},
         capacities: allData.capacities ?? [],
         capacityRatings: allData.capacityRatings ?? [],
-        experiments: allData.experiments ?? [],
-        notes: allData.notes ?? [],
-        journalEntries: allData.journalEntries ?? [],
-        reflections: allData.reflections ?? [],
-      });
-    } catch { return generateInsights(habits, checkIns); }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [habits, checkIns, storeTick]);
-
-  const visibleRecs = useMemo(() => {
-    try {
-      const dismissed = getDismissedRecs();
-      return rotateRecommendations(recommendations, dismissed, new Date(), 10);
-    } catch { return recommendations.slice(0, 10); }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [recommendations, storeTick]);
-
-  // Correlations top fiables (meme source que l'onglet Corr., sans le jargon).
-  const corrTopReal = useMemo(() => {
-    try {
-      const allData = exportAllData();
-      const caps = (allData.capacities ?? []).map((c) => ({ id: c.id, name: c.name }));
-      const analysis = computeCorrelationAnalysis(
-        habits.filter((h) => !h.archived), checkIns,
-        allData.moods ?? {}, caps, allData.capacityRatings ?? [],
-        allData.energies ?? {}, allData.concentrations ?? {},
-      );
-      return topInsights(analysis, 4);
-    } catch { return []; }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+      };
+    } catch {
+      return { moods: {}, energies: {}, concentrations: {}, depressions: {}, capacities: [], capacityRatings: [] };
+    }
   }, [habits, checkIns, storeTick]);
 
   return (
-    <InsightsHubView
-      habits={habits}
-      checkIns={checkIns}
-      deepInsights={deepInsights}
-      recommendations={visibleRecs}
-      corrTop={corrTopReal}
-      todayDirective={todayDirective}
-      generatedAt={generatedAt}
-      onView={onView}
-    />
+    <>
+      <InsightsHubView
+        habits={habits}
+        checkIns={checkIns}
+        moods={snapshot.moods}
+        energies={snapshot.energies}
+        concentrations={snapshot.concentrations}
+        depressions={snapshot.depressions}
+        capacities={snapshot.capacities}
+        capacityRatings={snapshot.capacityRatings}
+        onView={onView}
+      />
+      {habits.length > 0 && <AiSuggestions />}
+    </>
   );
 }

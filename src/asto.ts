@@ -386,12 +386,21 @@ export function suggestMissionsFromSky(input: SkySuggestionInput): AutoMissionSu
   }
 
   // Stale transit windows (fully past) are also dropped, then the list is
-  // ranked: auto-create first, tension-aspects last, then by start date.
+  // ranked: auto-create first, in-progress windows as actionable *now* (not by
+  // their ancient start date — a slow-planet window opened months ago would
+  // otherwise bury the current Sun transit), then by start date. Transits win
+  // ties against aspects so an active transit is never pushed out by the
+  // ±5-day aspect windows around today.
   const fresh = suggestions.filter((s) => s.window.endDate >= today);
   const max = input.maxSuggestions ?? 10;
+  const rankStart = (s: AutoMissionSuggestion): string =>
+    s.window.startDate < today ? today : s.window.startDate;
   const ranked = fresh.sort((x, y) => {
     if (x.autoCreate !== y.autoCreate) return x.autoCreate ? -1 : 1;
-    return x.window.startDate.localeCompare(y.window.startDate);
+    const byStart = rankStart(x).localeCompare(rankStart(y));
+    if (byStart !== 0) return byStart;
+    if (x.source !== y.source) return x.source === 'transit' ? -1 : 1;
+    return x.key.localeCompare(y.key);
   });
   return ranked.slice(0, max);
 }

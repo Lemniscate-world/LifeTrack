@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { resetStore, addHabit, toggleCheckIn, updateHabit, updatePreferences, addCheckInNote, incrementCheckInCount } from '../store';
+import { resetStore, addHabit, toggleCheckIn, updateHabit, updatePreferences, addCheckInNote, incrementCheckInCount, setDepression } from '../store';
 import App from '../App';
 
 beforeEach(() => { localStorage.clear(); resetStore(); });
@@ -67,19 +67,22 @@ describe('Grid triage bar', () => {
   it('minimal mode hides banners at 12+ habits, toggle restores them', async () => {
     const user = userEvent.setup();
     for (let i = 0; i < 12; i++) addHabit(`Hab${i}`);
+    setDepression(todayKey(), 80);
     render(<App />);
-    // Seeded discovery banner exists in the data but stays hidden.
-    expect(document.querySelector('.discovery-banner')).toBeNull();
+    // Low-mood banner exists in the data but stays hidden in minimal mode.
+    expect(document.querySelector('.doux-banner')).toBeNull();
     expect(screen.getByRole('button', { name: /Épuré/ }).className).toContain('btn-primary');
     await user.click(screen.getByRole('button', { name: /Épuré/ }));
-    expect(document.querySelector('.discovery-banner')).not.toBeNull();
+    expect(document.querySelector('.doux-banner')).not.toBeNull();
   });
 
-  it('small lists keep the full UI (no minimal)', () => {
+  it('small lists keep the full UI (no minimal) and never show removed banners', () => {
     addHabit('Sport');
     render(<App />);
-    expect(document.querySelector('.discovery-banner')).not.toBeNull();
     expect(screen.getByRole('button', { name: /Épuré/ }).className).not.toContain('btn-primary');
+    // Discovery ("Nouveautés installées") and self-compassion banners were removed.
+    expect(document.querySelector('.discovery-banner')).toBeNull();
+    expect(document.querySelector('.compassion-banner')).toBeNull();
   });
 
   it('minimal mode keeps multi-click counts (state, not decoration)', async () => {

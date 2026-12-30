@@ -706,41 +706,6 @@ export function temporalPatterns(
   return { peakDow, peakDowCount, peakHour, peakHourCount, totalChecks: checks.length };
 }
 
-export interface ParsedActionPlan {
-  title: string;
-  steps: string[];
-}
-
-/**
- * Strict parser for AI-generated action plans. Accepts `{title, steps[]}`,
- * trims, caps (title 80 chars, 6 steps max, 140 chars each), rejects
- * anything malformed → null (caller falls back gracefully, never stores junk).
- */
-export function parseActionPlan(raw: string): ParsedActionPlan | null {
-  let value: unknown;
-  try {
-    value = JSON.parse(raw);
-  } catch {
-    const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/);
-    try {
-      value = JSON.parse(fenced ? fenced[1] : raw);
-    } catch {
-      return null;
-    }
-  }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const obj = value as Record<string, unknown>;
-  const title = typeof obj.title === 'string' ? obj.title.trim().slice(0, 80) : '';
-  const steps = Array.isArray(obj.steps)
-    ? obj.steps
-      .filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0)
-      .map((s) => s.trim().slice(0, 140))
-      .slice(0, 6)
-    : [];
-  if (!title || steps.length === 0) return null;
-  return { title, steps };
-}
-
 /** Build a plain-text therapist report (markdown) for one event. */
 export function buildTherapistReport(
   event: { title: string; situation: string; emotions: string[]; createdAt: string; notes?: string; closureNote?: string },
@@ -1170,4 +1135,147 @@ export function learnedHalfLives(
   }
   out.sort((a, b) => b.halfLifeDays - a.halfLifeDays);
   return out;
+}
+
+/** One day of the weekly emotional review (local civil dates). */
+export interface WeeklyReviewDay {
+  date: string; // YYYY-MM-DD
+  checks: number;
+  /** Mean event intensity logged that day, or null when nothing was logged. */
+  avg: number | null;
+}
+
+export interface WeeklyReview {
+  startDate: string;
+  endDate: string;
+  /** Exactly 7 entries, oldest first, ending today. */
+  days: WeeklyReviewDay[];
+  checkCount: number;
+  /** Distinct events with at least one check in the window. */
+  eventCount: number;
+  notesCount: number;
+  /** Mean intensity across all checks in the window. */
+  avgIntensity: number | null;
+  /** Second half of the week vs first half. */
+  direction: 'improving' | 'worsening' | 'stable' | 'unknown';
+  hardestEmotion: { emotion: string; avg: number } | null;
+  summary: string;
+}
+
+type WeeklyCheck = {
+  date: string;
+  intensity: number;
+  intensities?: Record<string, number>;
+  note?: string;
+};
+
+/** Shift a YYYY-MM-DD key by whole days in local civil time (DST-safe). */
+function shiftKeyLocal(key: string, days: number): string {
+  const [y, m, d] = key.split('-').map(Number);
+  const dt = new Date(y!, (m ?? 1) - 1, d ?? 1);
+  dt.setDate(dt.getDate() + days);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
+/**
+ * Compact 7-day review of the emotional check-ins: per-day average, trend
+ * between the first and second half of the week, total notes, and the emotion
+ * carrying the most charge. Built to answer "est-ce que ça s'allège ?" in one
+ * glance instead of asking the user to read every curve.
+ */
+export function buildWeeklyReview(
+  events: { emotions: string[]; checks: WeeklyCheck[] }[],
+  todayIso: string,
+): WeeklyReview {
+  const endDate = todayIso;
+  const startDate = shiftKeyLocal(todayIso, -6);
+  const byDay = new Map<string, number[]>();
+  const byEmotion = new Map<string, number[]>();
+  let checkCount = 0;
+  let notesCount = 0;
+  let allSum = 0;
+  const activeEvents = new Set<number>();
+
+  events.forEach((ev, index) => {
+    for (const c of ev.checks) {
+      if (c.date < startDate || c.date > endDate) continue;
+      if (!Number.isFinite(c.intensity)) continue;
+      checkCount += 1;
+      allSum += c.intensity;
+      if (c.note && c.note.trim()) notesCount += 1;
+      const day = byDay.get(c.date) ?? [];
+      day.push(c.intensity);
+      byDay.set(c.date, day);
+      activeEvents.add(index);
+      const perEmotion = c.intensities && Object.keys(c.intensities).length
+        ? c.intensities
+        : Object.fromEntries(ev.emotions.map((emo) => [emo, c.intensity]));
+      for (const [emo, value] of Object.entries(perEmotion)) {
+        if (!Number.isFinite(value)) continue;
+        const arr = byEmotion.get(emo) ?? [];
+        arr.push(value);
+        byEmotion.set(emo, arr);
+      }
+    }
+  });
+
+  const days: WeeklyReviewDay[] = [];
+  for (let i = 0; i < 7; i++) {
+    const date = shiftKeyLocal(startDate, i);
+    const values = byDay.get(date) ?? [];
+    days.push({
+      date,
+      checks: values.length,
+      avg: values.length ? values.reduce((s, v) => s + v, 0) / values.length : null,
+    });
+  }
+
+  // Trend: compare the 3 oldest days with the 3 newest (today excluded from
+  // both halves so a single fresh check does not flip the verdict).
+  const early = days.slice(0, 3).flatMap((d) => byDay.get(d.date) ?? []);
+  const late = days.slice(4, 7).flatMap((d) => byDay.get(d.date) ?? []);
+  const mean = (xs: number[]) => xs.reduce((s, v) => s + v, 0) / xs.length;
+  let direction: WeeklyReview['direction'] = 'unknown';
+  let delta: number | null = null;
+  if (early.length > 0 && late.length > 0) {
+    delta = mean(late) - mean(early);
+    direction = delta <= -0.5 ? 'improving' : delta >= 0.5 ? 'worsening' : 'stable';
+  }
+
+  let hardestEmotion: WeeklyReview['hardestEmotion'] = null;
+  for (const [emotion, values] of byEmotion) {
+    const avg = mean(values);
+    if (!hardestEmotion || avg > hardestEmotion.avg) hardestEmotion = { emotion, avg };
+  }
+
+  const avgIntensity = checkCount > 0 ? allSum / checkCount : null;
+  const summary = (() => {
+    if (checkCount === 0) {
+      return 'Aucun check-in cette semaine — une seule coche suffit à relancer la courbe.';
+    }
+    const pts = delta === null ? null : `${Math.abs(delta).toFixed(1)} pt${Math.abs(delta) >= 2 ? 's' : ''}`;
+    if (direction === 'improving' && pts) {
+      return `Ça s'allège : la charge a baissé de ${pts} entre le début et la fin de semaine.`;
+    }
+    if (direction === 'worsening' && pts) {
+      return `La charge a monté de ${pts} cette semaine — cherche ce qui l'a rallumée et quelle action t'a aidé.`;
+    }
+    if (direction === 'stable') {
+      return 'Charge stable cette semaine : ni effondrement, ni rechute. Continue à cocher.';
+    }
+    return 'Trop peu de jours cochés pour comparer début et fin de semaine — vise 2-3 check-ins de plus.';
+  })();
+
+  return {
+    startDate,
+    endDate,
+    days,
+    checkCount,
+    eventCount: activeEvents.size,
+    notesCount,
+    avgIntensity,
+    direction,
+    hardestEmotion,
+    summary,
+  };
 }

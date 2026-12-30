@@ -9,9 +9,43 @@ import {
   addMission, getMissions, getHabits, getCheckInsForHabit, exportAllData, getPreferences,
 } from './store';
 import { suggestMissionsFromSky } from './asto';
-import { buildPreferenceReport } from './preferences';
 import { ascendantLongitude } from './astrology';
 import type { AppData, Mission, MissionTransitWindow } from './types';
+
+// Habit category → life domain (used to detect weak domains). Kept local to the
+// mission engine: the former preference engine was removed in v0.7.
+const CATEGORY_DOMAINS: Record<string, string[]> = {
+  health: ['sleep', 'training', 'nutrition', 'energy'],
+  work: ['focus', 'cognitive'],
+  personal: ['mood', 'social', 'stress'],
+  learning: ['cognitive', 'focus'],
+};
+
+/** Count completed days for a habit over the last `days` days. */
+function recentRate(habitId: string, checkIns: AppData['checkIns'], days: number, now: Date): number {
+  const start = new Date(now.getTime() - (days - 1) * 86400000);
+  const prefix = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}-${String(start.getDate()).padStart(2, '0')}`;
+  const set = new Set<string>();
+  for (const c of checkIns) {
+    if (c.habitId === habitId && c.completed && c.date >= prefix) set.add(c.date);
+  }
+  return set.size;
+}
+
+/** Weak life domains: habits tracked but completed < 50% over the last 14 days. */
+function detectWeakDomains(d: AppData, now: Date): string[] {
+  const weak = new Set<string>();
+  const active = (d.habits ?? []).filter((h) => !h.archived);
+  const checkIns = d.checkIns ?? [];
+  for (const h of active) {
+    const domains = CATEGORY_DOMAINS[h.category ?? 'personal'] ?? [];
+    const tracked = checkIns.some((c) => c.habitId === h.id);
+    if (tracked && recentRate(h.id, checkIns, 14, now) / 14 < 0.5) {
+      for (const d2 of domains) weak.add(d2);
+    }
+  }
+  return [...weak];
+}
 
 /** Natal Ascendant longitude from the birth info stored in preferences (if any). */
 function natalAscendant(): number | undefined {
@@ -34,25 +68,12 @@ export function runAutoAsto(maxAuto = 2): number {
   try {
     if (getPreferences().missionAutoEnabled === false) return 0;
     const d = exportAllData() as unknown as AppData;
-    const report = buildPreferenceReport({
-      habits: d.habits ?? [],
-      checkIns: d.checkIns ?? [],
-      notes: d.notes ?? [],
-      moods: d.moods ?? {},
-      capacities: (d.capacities ?? []).map((c) => ({ id: c.id, name: c.name })),
-      capacityRatings: d.capacityRatings ?? [],
-      projects: d.projects ?? [],
-      protocols: [],
-      experiments: (d.experiments ?? []).map((e) => ({ id: e.id, title: e.title })),
-      challenges: (d.challenges ?? []).map((c) => ({ id: c.id, name: c.name })),
-      stickyMax: getPreferences().stickyMax ?? 3,
-    });
     const habits = getHabits();
     const checkIns = habits.flatMap((h) => getCheckInsForHabit(h.id));
     const suggestions = suggestMissionsFromSky({
       habits,
       checkIns,
-      weakDomains: report.weakDomains,
+      weakDomains: detectWeakDomains(d, new Date()),
       existingMissions: getMissions(),
       ascendantLon: natalAscendant(),
       now: new Date(),

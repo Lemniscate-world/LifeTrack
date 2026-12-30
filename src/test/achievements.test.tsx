@@ -78,7 +78,7 @@ describe('Tagging notes as achievements', () => {
 describe('AchievementsView UI', () => {
   it('renders the empty state', () => {
     render(<AchievementsView />);
-    expect(screen.getByText('🏆 Achievements')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Achievements' })).toBeInTheDocument();
     expect(screen.getByText(/No achievements yet — tag a note/)).toBeInTheDocument();
   });
 

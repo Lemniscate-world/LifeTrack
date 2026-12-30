@@ -29,4 +29,22 @@ describe('principles strip', () => {
     render(<App />);
     expect(screen.getByText(/violé/)).toBeInTheDocument();
   });
+
+  it('shows linked dimension, signed impact and a hold-all action', async () => {
+    const user = userEvent.setup();
+    const energy = getChaosDimensions().find((d) => d.id === 'energy')!;
+    const trigger = energy.triggers[0];
+    if (trigger.active) toggleChaosTrigger('energy', trigger.id);
+    addHabit('Sport');
+    render(<App />);
+
+    const strip = document.querySelector('.principles-strip')!;
+    expect(strip.textContent).toContain('Energy');
+    expect(strip.textContent).toContain(trigger.label);
+    expect(strip.textContent).toContain(`+${trigger.weight}%`);
+
+    await user.click(screen.getByRole('button', { name: /Tout tenir/ }));
+    expect(screen.getByText('Principes tenus')).toBeInTheDocument();
+    expect(document.querySelector('.principles-strip')!.textContent).toContain(`−${trigger.weight}%`);
+  });
 });

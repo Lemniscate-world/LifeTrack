@@ -246,6 +246,48 @@ fn find_latest_backup(app: tauri::AppHandle) -> Result<Option<String>, String> {
 const OPENROUTER_URL: &str = "https://openrouter.ai/api/v1/chat/completions";
 /// Direct DeepSeek platform API (OpenAI-compatible chat completions).
 const DEEPSEEK_URL: &str = "https://api.deepseek.com/chat/completions";
+/// OpenCode Go gateway (OpenAI-compatible). Requires `x-opencode-session`.
+const OPENCODE_GO_URL: &str = "https://opencode.ai/inference/go/openai/v1/chat/completions";
+const OPENCODE_SESSION_ID: &str = "lifetrack-desktop";
+const OPENCODE_DEFAULT_MODEL: &str = "deepseek-v4.1-flash";
+
+/// Read the OpenCode Go key from the local OpenCode CLI auth file
+/// (`~/.local/share/opencode/auth.json`). Lets the user reuse their existing
+/// OpenCode subscription without copying the key into LifeTrack.
+fn local_opencode_api_key() -> Option<String> {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        candidates.push(std::path::PathBuf::from(xdg).join("opencode").join("auth.json"));
+    }
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        candidates.push(
+            std::path::PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("opencode")
+                .join("auth.json"),
+        );
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        candidates.push(std::path::PathBuf::from(appdata).join("opencode").join("auth.json"));
+    }
+    for path in candidates {
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(key) = v
+                    .get("opencode-go")
+                    .and_then(|p| p.get("key"))
+                    .and_then(|k| k.as_str())
+                    .map(str::trim)
+                    .filter(|k| !k.is_empty())
+                {
+                    return Some(key.to_string());
+                }
+            }
+        }
+    }
+    None
+}
 /// Sentinel model value: commands that deserve deeper reasoning (psychoanalysis,
 /// weekly synthesis) pass this when the user has no explicit model, so complete_ai
 /// picks the provider's reasoning model (deepseek-reasoner / deepseek-r1).
@@ -555,6 +597,65 @@ async fn call_openrouter(model: String, api_key: String, call: &AiCall, json_for
         .ok_or_else(|| "OpenRouter returned no choices.".to_string())
 }
 
+/// Call the OpenCode Go gateway (OpenAI-compatible chat completions).
+async fn call_opencode_go(model: String, api_key: String, call: &AiCall, json_format: bool) -> Result<String, String> {
+    let messages = vec![
+        ChatMessage {
+            role: "system".to_string(),
+            content: call.system_prompt.clone(),
+        },
+        ChatMessage {
+            role: "user".to_string(),
+            content: call.user_prompt.clone(),
+        },
+    ];
+
+    let body = OpenRouterRequest {
+        model,
+        messages,
+        temperature: call.temperature,
+        max_tokens: call.max_tokens,
+        response_format: if json_format {
+            Some(OpenRouterResponseFormat {
+                format_type: "json_object".to_string(),
+            })
+        } else {
+            None
+        },
+    };
+
+    let resp = HTTP_CLIENT
+        .post(OPENCODE_GO_URL)
+        .bearer_auth(api_key)
+        .header("x-opencode-session", OPENCODE_SESSION_ID)
+        .header("User-Agent", "LifeTrack/0.6.3")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("OpenCode Go connection failed: {}. Check your network or API key.", e))?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        let err_body = resp.text().await.unwrap_or_default();
+        return Err(format!(
+            "OpenCode Go returned HTTP {}: {}. Check your OpenCode key / Go subscription (or leave the key empty to reuse local OpenCode auth).",
+            status, err_body
+        ));
+    }
+
+    let opencode_resp: OpenRouterResponse = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse OpenCode Go response: {}", e))?;
+
+    opencode_resp
+        .choices
+        .into_iter()
+        .next()
+        .map(|c| c.message.content.trim().to_string())
+        .ok_or_else(|| "OpenCode Go returned no choices.".to_string())
+}
+
 /// Auto-select a local (non-cloud) chat-capable model from Ollama.
 async fn pick_local_model() -> Result<String, String> {
     let resp = HTTP_CLIENT
@@ -599,54 +700,76 @@ async fn pick_local_model() -> Result<String, String> {
 }
 
 /// Resolve the provider + model to use, then dispatch to cloud or local.
-/// `provider` is one of 'auto' | 'openrouter' | 'deepseek' | 'ollama'. In
-/// 'auto' mode the key prefix decides the cloud endpoint (sk-or-… → OpenRouter,
-/// any other sk-… key → direct DeepSeek), then local Ollama if unreachable.
+/// `provider` is one of 'auto' | 'opencode' | 'openrouter' | 'deepseek' | 'ollama'.
+/// In 'auto' mode: an explicit key (oc_sk_… → OpenCode Go, sk-or-… → OpenRouter,
+/// other sk-… → direct DeepSeek) wins; with no key, a local OpenCode CLI key is
+/// reused if present; Ollama is the local fallback.
 async fn complete_ai(
     provider: &str,
     api_key: &str,
     model: Option<String>,
     call: &AiCall,
 ) -> Result<String, String> {
-    let is_openrouter_key = api_key.trim().starts_with("sk-or-");
     // Deep-reasoning requests (psychoanalysis, weekly synthesis) ask for the
     // provider's reasoning model when the user hasn't pinned a specific one.
     let prefer_reasoner = model.as_deref() == Some(REASONER_HINT);
     let model = if prefer_reasoner { None } else { model.clone() };
+
+    let mut key = api_key.trim().to_string();
+    if key.is_empty() && matches!(provider, "auto" | "opencode") {
+        if let Some(local_key) = local_opencode_api_key() {
+            key = local_key;
+        }
+    }
+    let is_opencode_key = key.starts_with("oc_sk_");
+    let is_openrouter_key = key.starts_with("sk-or-");
     let want_cloud = match provider {
-        "openrouter" => true,
-        "deepseek" => true,
+        "openrouter" | "deepseek" | "opencode" => true,
         "ollama" => false,
-        _ => !api_key.trim().is_empty(),
+        _ => !key.is_empty(),
     };
 
     if want_cloud {
-        let key = api_key.trim();
         if key.is_empty() {
-            return Err("Cloud AI is selected but no API key is set. Add it in Settings → AI.".to_string());
+            return Err("Cloud AI is selected but no API key is set. Add it in Settings → AI (or choose OpenCode Go with the local key).".to_string());
         }
-        let use_openrouter = match provider {
+        let use_opencode = match provider {
+            "opencode" => true,
+            "openrouter" | "deepseek" => false,
+            _ => is_opencode_key,
+        };
+        let use_openrouter = !use_opencode && match provider {
             "openrouter" => true,
             "deepseek" => false,
             _ => is_openrouter_key,
         };
-        let default_model = if use_openrouter {
+        let default_model = if use_opencode {
+            OPENCODE_DEFAULT_MODEL
+        } else if use_openrouter {
             if prefer_reasoner { "deepseek/deepseek-r1" } else { "deepseek/deepseek-v4-flash" }
+        } else if prefer_reasoner {
+            "deepseek-reasoner"
         } else {
-            if prefer_reasoner { "deepseek-reasoner" } else { "deepseek-chat" }
+            "deepseek-chat"
         };
-        let cloud_model = match model.as_deref() {
+        let mut cloud_model = match model.as_deref() {
             Some(m) if !m.trim().is_empty() => m.trim().to_string(),
             _ => default_model.to_string(),
         };
-        // A direct DeepSeek key cannot use OpenRouter-style ids ("vendor/model").
-        if !use_openrouter && cloud_model.contains('/') {
-            return call_deepseek("deepseek-chat".to_string(), key.to_string(), call, call.json).await;
+        if use_opencode && (cloud_model.contains('/') || cloud_model.starts_with("deepseek-chat") || cloud_model == "deepseek-reasoner") {
+            // Ignore leftover OpenRouter/DeepSeek ids when switching to OpenCode Go.
+            cloud_model = if prefer_reasoner { "deepseek-v4-pro".to_string() } else { OPENCODE_DEFAULT_MODEL.to_string() };
         }
-        let cloud_result = if use_openrouter {
-            call_openrouter(cloud_model, key.to_string(), call, call.json).await
+        // A direct DeepSeek key cannot use OpenRouter-style ids ("vendor/model").
+        if !use_opencode && !use_openrouter && cloud_model.contains('/') {
+            return call_deepseek("deepseek-chat".to_string(), key, call, call.json).await;
+        }
+        let cloud_result = if use_opencode {
+            call_opencode_go(cloud_model, key.clone(), call, call.json).await
+        } else if use_openrouter {
+            call_openrouter(cloud_model, key.clone(), call, call.json).await
         } else {
-            call_deepseek(cloud_model, key.to_string(), call, call.json).await
+            call_deepseek(cloud_model, key.clone(), call, call.json).await
         };
         match cloud_result {
             Ok(text) => return Ok(text),
@@ -660,7 +783,7 @@ async fn complete_ai(
                 // paid (quota/credit errors) or gone (model retired). Try the
                 // live :free catalog first, then the known-good ladder, and
                 // only give up when every free option has failed.
-                let mut candidates: Vec<String> = list_free_models(Some(key.to_string()))
+                let mut candidates: Vec<String> = list_free_models(Some(key.clone()))
                     .await
                     .unwrap_or_default();
                 for known in FREE_FALLBACK_MODELS {
@@ -674,7 +797,7 @@ async fn complete_ai(
                     if free_model == pinned {
                         continue; // already tried this exact id
                     }
-                    match call_openrouter(free_model.clone(), key.to_string(), call, call.json).await {
+                    match call_openrouter(free_model.clone(), key.clone(), call, call.json).await {
                         Ok(text) => return Ok(text),
                         Err(free_err) => last_err = free_err,
                     }

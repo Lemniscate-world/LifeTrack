@@ -1,4 +1,4 @@
-import type { AppData, Habit, CheckIn, Note, ChaosDimension, ChaosTrigger, ChaosEventKind, ChaosBoost, ChaosLink, Mantra, MantraSettings, Skill, SkillLink, Capacity, CapacityRating, Experiment, UrgeEntry, CustomUrgeType, UserPreferences, AchievementCategory, JournalEntry, JournalThread, JournalPersonality, Challenge, Persona, Lever, Supplement, SupplementComponent, SupplementLog, PatternTrack, ReflectionEntry, ReflectionKind, Project, Protocol, IngestedSource, Task, FeedConfig, PsychoMessage, ObsidianNote, Mission, MissionWindow, Routine, EmotionalEvent, EmotionalCheck, SubHabit, IfThenPlan } from './types';
+import type { AppData, Habit, CheckIn, Note, ChaosDimension, ChaosTrigger, ChaosEventKind, ChaosBoost, ChaosLink, Mantra, MantraSettings, Skill, SkillLink, Capacity, CapacityRating, Experiment, UrgeEntry, CustomUrgeType, UserPreferences, AchievementCategory, JournalEntry, JournalThread, JournalPersonality, Challenge, Persona, Lever, ReflectionEntry, ReflectionKind, Project, Task, Mission, MissionWindow, Routine, EmotionalEvent, EmotionalCheck, SubHabit, IfThenPlan } from './types';
 import { CHAOS_EVENT_KINDS, CHAOS_BOOST_RELIEF_DAYS } from './types';
 import { MAX_SUB_HABITS, MAX_SUB_HABIT_LABEL, MAX_IF_THEN, MAX_IF_THEN_TEXT, isPartialCheckIn, cleanEmotionTags } from './types';
 import { computeStreakStats } from './stats';
@@ -13,10 +13,6 @@ import {
 } from './stacks';
 import { createDefaultMantras, DEFAULT_MANTRA_SETTINGS } from './mantras';
 import { bindUrgeStore } from './urgeSurfing';
-import { SEED_PROTOCOLS, isJunkyHabitName } from './protocols';
-import { mergeProtocols } from './ingest';
-import { DEFAULT_FEEDS } from './autoIngest';
-import type { FeedCycleOutcome } from './autoIngest';
 
 export function createDefaultSkills(): Skill[] {
   return [
@@ -88,100 +84,6 @@ const STORAGE_KEY = 'lifetrack-data';
 const BACKUP_KEY = 'lifetrack-data-backup';
 const RAW_JSON_KEY = 'lifetrack-raw'; // emergency plain JSON (no envelope, survives corruption)
 const FILE_BACKUP_NAME = 'lifetrack-persistent.json'; // filesystem fallback (Tauri)
-// Bulk knowledge-library key. protocols + ingestedSources (~1.5MB of auto-ingested
-// reference data) used to ride inside EVERY envelope/snapshot write, choking the
-// ~5MB localStorage quota until ALL writes failed silently and recent user data
-// stopped persisting. The critical path (envelopes, snapshots) now carries only
-// the ~100KB core; bulk lives here (best-effort) + in full-fidelity file backups.
-const BULK_KEY = 'lifetrack-bulk';
-interface BulkData {
-  protocols?: Protocol[];
-  ingestedSources?: IngestedSource[];
-}
-/** Split live data into quota-safe core (envelopes/snapshots) + bulk (own key + files). */
-function stripBulk(d: AppData): { core: AppData; bulk: BulkData } {
-  const { protocols, ingestedSources, ...rest } = d as AppData & { protocols?: Protocol[]; ingestedSources?: IngestedSource[] };
-  return {
-    core: rest as AppData,
-    bulk: { protocols: protocols ?? [], ingestedSources: ingestedSources ?? [] },
-  };
-}
-let lastBulkHash = '';
-/** Best-effort bulk write. Failure only degrades the knowledge library cache
- *  (recoverable from files/seeds) — it must NEVER block or fail the save.
- *  Skipped when unchanged (avoids re-serializing ~1.5MB on every keystroke). */
-function writeBulkData(bulk: BulkData): boolean {
-  if (!isLocalStorageAvailable()) return false;
-  try {
-    const json = JSON.stringify(bulk);
-    const h = fnv1a(json);
-    // Skip the ~1.5MB rewrite when unchanged — but only if the key actually
-    // exists (a wipe/new profile with identical content must still be written).
-    if (h === lastBulkHash) {
-      try {
-        if (localStorage.getItem(BULK_KEY) !== null) return true;
-      } catch { /* fall through and rewrite */ }
-    }
-    localStorage.setItem(BULK_KEY, JSON.stringify({ v: 1, d: bulk, h }));
-    lastBulkHash = h;
-    return true;
-  } catch {
-    return false;
-  }
-}
-/** Read + verify the bulk companion key. Null on any problem (evidence, not data). */
-function readBulkData(): BulkData | null {
-  if (!isLocalStorageAvailable()) return null;
-  try {
-    const raw = localStorage.getItem(BULK_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || (parsed as { v?: unknown }).v !== 1) return null;
-    const d = (parsed as { d?: unknown }).d;
-    if (!d || typeof d !== 'object') return null;
-    const envelope = parsed as { h?: unknown };
-    if (typeof envelope.h === 'string' && envelope.h !== fnv1a(JSON.stringify(d))) return null;
-    return d as BulkData;
-  } catch {
-    return null;
-  }
-}
-/**
- * Union file/bulk-library entries into live data (by id). Used at load and
- * after core-only restores. Union (not replace): bulk is append-mostly
- * reference data, and both sides may have advanced independently.
- */
-function attachBulkData(d: AppData): void {
-  let bulk: BulkData | null = null;
-  try { bulk = readBulkData(); } catch { /* ignore */ }
-  if (!bulk) return;
-  if (Array.isArray(bulk.protocols) && bulk.protocols.length > 0) {
-    const have = new Set((d.protocols ?? []).map((p) => p.id));
-    const clean = sanitizeProtocols(bulk.protocols);
-    for (const p of clean) {
-      if (!have.has(p.id)) {
-        (d.protocols ??= []).push(p);
-        have.add(p.id);
-      }
-    }
-  }
-  if (Array.isArray(bulk.ingestedSources) && bulk.ingestedSources.length > 0) {
-    const have = new Set((d.ingestedSources ?? []).map((s) => s.id));
-    for (const s of bulk.ingestedSources) {
-      if (!s || typeof s !== 'object') continue;
-      const r = s as unknown as Record<string, unknown>;
-      if (typeof r.id !== 'string' || !r.id || typeof r.rawText !== 'string' || have.has(r.id)) continue;
-      (d.ingestedSources ??= []).push({
-        id: r.id,
-        title: typeof r.title === 'string' ? r.title : r.id,
-        rawText: r.rawText,
-        createdAt: typeof r.createdAt === 'string' ? r.createdAt : new Date().toISOString(),
-        ingested: r.ingested === true,
-      });
-      have.add(r.id);
-    }
-  }
-}
 const HABIT_COLORS = ['#FEF3C7', '#D1FAE5', '#DBEAFE', '#FCE7F3', '#E0E7FF', '#FEE2E2', '#EDE9FE', '#FEF9C3'];
 
 // --- FNV-1a hash (32-bit) for data integrity, not security ---
@@ -273,57 +175,6 @@ function isValidLever(x: unknown): x is Lever {
   return true;
 }
 
-// Supplement (v0.6.3): a substance taken on specific days, with a dose.
-function isValidSupplement(x: unknown): x is Supplement {
-  if (!x || typeof x !== 'object') return false;
-  const s = x as Record<string, unknown>;
-  if (typeof s.id !== 'string' || !s.id) return false;
-  if (typeof s.name !== 'string' || !s.name.trim()) return false;
-  if (typeof s.createdAt !== 'string') return false;
-  if (s.dose !== undefined && typeof s.dose !== 'string') return false;
-  if (s.notes !== undefined && typeof s.notes !== 'string') return false;
-  if (s.components !== undefined) {
-    if (!Array.isArray(s.components)) return false;
-    for (const c of s.components) {
-      if (!c || typeof c !== 'object') return false;
-      const comp = c as Record<string, unknown>;
-      if (typeof comp.name !== 'string' || !comp.name.trim()) return false;
-      if (comp.dose !== undefined && typeof comp.dose !== 'string') return false;
-    }
-  }
-  return true;
-}
-
-/**
- * Clean a declared component list (multivitamin composition): trim, drop
- * empties, cap the list. Returns undefined when nothing usable remains so the
- * `components` key stays absent rather than an empty array.
- */
-function sanitizeSupplementComponents(raw: unknown): SupplementComponent[] | undefined {
-  if (!Array.isArray(raw)) return undefined;
-  const out: SupplementComponent[] = [];
-  for (const x of raw.slice(0, 50)) {
-    if (!x || typeof x !== 'object') continue;
-    const c = x as Record<string, unknown>;
-    if (typeof c.name !== 'string') continue;
-    const name = c.name.trim();
-    if (!name) continue;
-    out.push({ name, ...(typeof c.dose === 'string' && c.dose.trim() ? { dose: c.dose.trim() } : {}) });
-  }
-  return out.length ? out : undefined;
-}
-
-/** Supplement intake: one day the supplement was taken. */
-function isValidSupplementLog(x: unknown): x is SupplementLog {
-  if (!x || typeof x !== 'object') return false;
-  const l = x as Record<string, unknown>;
-  if (typeof l.id !== 'string' || !l.id) return false;
-  if (typeof l.supplementId !== 'string' || !l.supplementId) return false;
-  if (typeof l.date !== 'string' || !isValidDateKey(l.date)) return false;
-  if (l.note !== undefined && typeof l.note !== 'string') return false;
-  return true;
-}
-
 // --- Shared cleaners (sanitize + import agree on one implementation) ---
 // Repair sub-habit lists in place semantics: trim labels, drop dup ids and
 // empties, cap length. Returns undefined when nothing usable remains.
@@ -407,16 +258,8 @@ function sanitizeData(raw: unknown): AppData {
     challenges: [],
     personas: [],
     levers: [],
-    supplements: [],
-    supplementLogs: [],
-    patternTracks: [],
     reflections: [],
-    psychoHistory: [],
     projects: [],
-    protocols: [],
-    ingestedSources: [],
-    feeds: [],
-    obsidianNotes: [],
     missions: [],
     routines: [],
     chaosBoosts: [],
@@ -637,17 +480,9 @@ function sanitizeData(raw: unknown): AppData {
     challenges: Array.isArray(obj.challenges) ? obj.challenges.filter(isValidChallenge) as Challenge[] : [],
     personas: validPersonas,
     levers: Array.isArray(obj.levers) ? obj.levers.filter(isValidLever) as Lever[] : [],
-    supplements: Array.isArray(obj.supplements) ? obj.supplements.filter(isValidSupplement) as Supplement[] : [],
-    supplementLogs: sanitizeSupplementLogs(obj.supplementLogs),
-    patternTracks: Array.isArray(obj.patternTracks) ? obj.patternTracks.filter((e: unknown) => e && typeof e === 'object' && 'patternId' in (e as object)) as PatternTrack[] : [],
     reflections: Array.isArray(obj.reflections) ? obj.reflections.filter((r: unknown) => r && typeof r === 'object' && 'kind' in (r as object) && 'question' in (r as object) && 'dedupeKey' in (r as object)) as ReflectionEntry[] : [],
-    psychoHistory: Array.isArray(obj.psychoHistory) ? obj.psychoHistory.filter((m: unknown) => m && typeof m === 'object' && 'content' in (m as object) && 'role' in (m as object)) as PsychoMessage[] : [],
     dismissedRecs: Array.isArray(obj.dismissedRecs) ? obj.dismissedRecs.filter((x: unknown): x is string => typeof x === 'string') : [],
     projects: sanitizeProjects(obj.projects),
-    protocols: sanitizeProtocols(obj.protocols),
-    ingestedSources: Array.isArray(obj.ingestedSources) ? obj.ingestedSources.filter((s: unknown) => s && typeof s === 'object' && 'id' in (s as object) && 'rawText' in (s as object)) as IngestedSource[] : [],
-    feeds: sanitizeFeeds(obj.feeds),
-    obsidianNotes: sanitizeObsidianNotes(obj.obsidianNotes),
     missions: sanitizeMissions(obj.missions),
     routines: sanitizeRoutines(obj.routines),
     chaosBoosts: sanitizeChaosBoosts(obj.chaosBoosts),
@@ -655,27 +490,6 @@ function sanitizeData(raw: unknown): AppData {
     emotionalChecks: sanitizeEmotionalChecks(obj.emotionalChecks),
     preferences: sanitizePreferences(obj.preferences),
   };
-}
-
-/** Sanitize supplement logs — valid records only, one per (supplement, date). */
-function sanitizeSupplementLogs(raw: unknown): SupplementLog[] {
-  if (!Array.isArray(raw)) return [];
-  const out: SupplementLog[] = [];
-  const seen = new Set<string>();
-  for (const x of raw) {
-    if (!isValidSupplementLog(x)) continue;
-    const key = `${x.supplementId}|${x.date}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({
-      id: x.id,
-      supplementId: x.supplementId,
-      date: x.date,
-      ...(x.note?.trim() ? { note: x.note.trim() } : {}),
-      createdAt: x.createdAt || new Date().toISOString(),
-    });
-  }
-  return out;
 }
 
 /** Sanitize chaos boosts — keep well-formed one-shots, drop the rest. */
@@ -788,40 +602,7 @@ function sanitizeEmotionalEvents(raw: unknown): EmotionalEvent[] {
       createdAt: e.createdAt,
       notes: typeof e.notes === 'string' ? e.notes : undefined,
       archived: e.archived === true,
-      plans: sanitizeEmotionalPlans(e.plans),
       closureNote: closure ? closure : undefined,
-    });
-  }
-  return out;
-}
-
-/** Sanitize emotional action plans — keep well-formed entries, drop the rest. */
-function sanitizeEmotionalPlans(raw: unknown): import('./types').EmotionalActionPlan[] {
-  if (!Array.isArray(raw)) return [];
-  const out: import('./types').EmotionalActionPlan[] = [];
-  for (const x of raw) {
-    if (!x || typeof x !== 'object') continue;
-    const p = x as Record<string, unknown>;
-    if (typeof p.id !== 'string' || !p.id) continue;
-    if (typeof p.title !== 'string' || !p.title) continue;
-    if (!Array.isArray(p.steps)) continue;
-    if (typeof p.createdAt !== 'string') continue;
-    const steps: import('./types').EmotionalPlanStep[] = [];
-    let valid = true;
-    for (const s of p.steps) {
-      if (!s || typeof s !== 'object') { valid = false; break; }
-      const st = s as Record<string, unknown>;
-      if (typeof st.id !== 'string' || typeof st.label !== 'string') { valid = false; break; }
-      steps.push({ id: st.id, label: st.label, done: st.done === true });
-    }
-    if (!valid) continue;
-    out.push({
-      id: p.id,
-      title: p.title,
-      sourceNote: typeof p.sourceNote === 'string' ? p.sourceNote : undefined,
-      steps,
-      createdAt: p.createdAt,
-      emotions: cleanEmotionTags(p.emotions),
     });
   }
   return out;
@@ -892,28 +673,6 @@ function sanitizeMissions(raw: unknown): Mission[] {
   return out;
 }
 
-/** Sanitize imported Obsidian notes (v0.6.5) — keep well-formed, cap size. */
-function sanitizeObsidianNotes(raw: unknown): ObsidianNote[] {
-  if (!Array.isArray(raw)) return [];
-  const out: ObsidianNote[] = [];
-  for (const x of raw) {
-    if (!x || typeof x !== 'object') continue;
-    const n = x as Record<string, unknown>;
-    if (typeof n.id !== 'string' || !n.id) continue;
-    if (typeof n.fileName !== 'string' || !n.fileName) continue;
-    if (typeof n.content !== 'string') continue;
-    if (typeof n.importedAt !== 'string') continue;
-    out.push({
-      id: n.id,
-      fileName: n.fileName,
-      content: n.content.slice(0, 200_000), // 200 KB per note max
-      importedAt: n.importedAt,
-    });
-    if (out.length >= 500) break; // 500 notes max
-  }
-  return out;
-}
-
 /** Sanitize projects (v0.6.0) — keep well-formed entries, repair the rest. */
 function sanitizeProjects(raw: unknown): Project[] {
   if (!Array.isArray(raw)) return [];
@@ -943,41 +702,6 @@ function sanitizeEnergies(raw: unknown): Record<string, number> {
   return out;
 }
 
-/** Sanitize protocols (v0.6.0). */
-function sanitizeProtocols(raw: unknown): Protocol[] {
-  if (!Array.isArray(raw)) return [];
-  return raw.filter((x): x is Protocol => {
-    if (!x || typeof x !== 'object') return false;
-    const p = x as Record<string, unknown>;
-    return typeof p.id === 'string'
-      && typeof p.title === 'string'
-      && typeof p.claim === 'string'
-      && typeof p.source === 'string'
-      && typeof p.domain === 'string';
-  });
-}
-
-/** Sanitize feed configs (v0.6.1). */
-function sanitizeFeeds(raw: unknown): FeedConfig[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter((x): x is FeedConfig => {
-      if (!x || typeof x !== 'object') return false;
-      const f = x as Record<string, unknown>;
-      return typeof f.id === 'string'
-        && typeof f.url === 'string'
-        && typeof f.title === 'string'
-        && typeof f.createdAt === 'string'
-        && typeof f.enabled === 'boolean';
-    })
-    .map((f) => ({
-      ...f,
-      lastGuids: Array.isArray(f.lastGuids)
-        ? f.lastGuids.filter((g: unknown): g is string => typeof g === 'string').slice(-120)
-        : [],
-    }));
-}
-
 /** Sanitize urge SOS map: Record<typeId, 1-5 short labels>. Drops junk, keeps user SOS kits. */
 function sanitizeUrgeSosSteps(raw: unknown): Record<string, string[]> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
@@ -999,25 +723,14 @@ function sanitizePreferences(raw: unknown): UserPreferences {
   const defaults: UserPreferences = { darkMode: false, theme: '' };
   if (!raw || typeof raw !== 'object') return defaults;
   const p = raw as Record<string, unknown>;
-  const provider = p.aiProvider === 'openrouter' || p.aiProvider === 'deepseek' || p.aiProvider === 'ollama' ? p.aiProvider : 'auto';
+  const provider = p.aiProvider === 'opencode' || p.aiProvider === 'openrouter' || p.aiProvider === 'deepseek' || p.aiProvider === 'ollama' ? p.aiProvider : 'auto';
   return {
     darkMode: p.darkMode === true,
     theme: typeof p.theme === 'string' ? p.theme : '',
     aiProvider: provider,
     aiModel: typeof p.aiModel === 'string' ? p.aiModel : 'deepseek/deepseek-v4-flash',
     aiApiKey: typeof p.aiApiKey === 'string' ? p.aiApiKey : '',
-    knowledgeAutoSuggest: p.knowledgeAutoSuggest === false ? false : true,
-    stickyMax: typeof p.stickyMax === 'number' && p.stickyMax >= 1 && p.stickyMax <= 8 ? p.stickyMax : 3,
-    ingestAiEnabled: p.ingestAiEnabled === false ? false : true,
-    knowledgeAutoAdopt: p.knowledgeAutoAdopt === true, // opt-in: never auto-create habits from feeds by default
-    autoIngestEnabled: p.autoIngestEnabled === false ? false : true,
-    autoIngestIntervalHours: typeof p.autoIngestIntervalHours === 'number' && p.autoIngestIntervalHours >= 1 && p.autoIngestIntervalHours <= 72 ? p.autoIngestIntervalHours : 6,
-    autostartEnabled: p.autostartEnabled === false ? false : true,
     missionAutoEnabled: p.missionAutoEnabled === false ? false : true,
-    obsidianVaultPath: typeof p.obsidianVaultPath === 'string' ? p.obsidianVaultPath : '',
-    obsidianAutoSync: p.obsidianAutoSync === true,
-    obsidianExcludeFolders: typeof p.obsidianExcludeFolders === 'string' ? p.obsidianExcludeFolders : '',
-    obsidianMirrorDeletions: p.obsidianMirrorDeletions === true,
     compactGrid: p.compactGrid === true,
     autoCompact: p.autoCompact === false ? false : true,
     compactThreshold: typeof p.compactThreshold === 'number' && p.compactThreshold >= 10 && p.compactThreshold <= 100 ? p.compactThreshold : 30,
@@ -1141,39 +854,6 @@ export function setCheckInProject(habitId: string, date: string, projectId?: str
   }
 }
 
-// --- Protocols & ingestion (v0.6.0) ---
-export function getProtocols(): Protocol[] {
-  return data.protocols ?? [];
-}
-
-export function setProtocols(protocols: Protocol[]): void {
-  data.protocols = protocols;
-  notify();
-}
-
-export function addIngestedSource(title: string, rawText: string): IngestedSource {
-  const src: IngestedSource = {
-    id: crypto.randomUUID(),
-    title,
-    rawText,
-    createdAt: new Date().toISOString(),
-    ingested: false,
-  };
-  data.ingestedSources = [...(data.ingestedSources ?? []), src];
-  notify();
-  return src;
-}
-
-export function getIngestedSources(): IngestedSource[] {
-  return [...(data.ingestedSources ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-}
-
-/** Marks an ingested source as processed. */
-export function markIngestedSource(id: string): void {
-  const s = (data.ingestedSources ?? []).find((x) => x.id === id);
-  if (s) { s.ingested = true; notify(); }
-}
-
 // --- Recommendation dismissal (v0.6.1) ---
 /** Recommendation keys the user set aside (persisted, survives restarts). */
 export function getDismissedRecs(): string[] {
@@ -1193,59 +873,6 @@ export function resetDismissedRecs(): void {
     data.dismissedRecs = [];
     notify();
   }
-}
-
-export function deleteIngestedSource(id: string): void {
-  data.ingestedSources = (data.ingestedSources ?? []).filter((x) => x.id !== id);
-  notify();
-}
-
-// --- Permanent automated feeds (v0.6.1) ---
-export function getFeeds(): FeedConfig[] {
-  return data.feeds ?? [];
-}
-
-export function addFeed(url: string, title?: string): FeedConfig {
-  const feed: FeedConfig = {
-    id: crypto.randomUUID(),
-    url: url.trim(),
-    title: title?.trim() || url.trim(),
-    enabled: true,
-    createdAt: new Date().toISOString(),
-    lastGuids: [],
-  };
-  data.feeds = [...(data.feeds ?? []), feed];
-  notify();
-  return feed;
-}
-
-export function updateFeed(id: string, updates: Partial<Omit<FeedConfig, 'id' | 'createdAt'>>): void {
-  const f = (data.feeds ?? []).find((x) => x.id === id);
-  if (!f) return;
-  Object.assign(f, updates);
-  notify();
-}
-
-export function deleteFeed(id: string): void {
-  data.feeds = (data.feeds ?? []).filter((x) => x.id !== id);
-  notify();
-}
-
-/** Persist the new feed state after a cycle (guids + lastFetchAt). */
-export function saveFeeds(feeds: FeedConfig[]): void {
-  data.feeds = feeds;
-  notify();
-}
-
-/**
- * Apply one full auto-ingest cycle in a single save: feeds (updated dedupe
- * state), merged protocol library, and the newly recorded source entries.
- */
-export function applyFeedIngest(outcome: FeedCycleOutcome): void {
-  data.feeds = outcome.feeds;
-  data.protocols = outcome.protocols;
-  data.ingestedSources = [...(data.ingestedSources ?? []), ...outcome.sources];
-  notify();
 }
 
 /** Experiment CRUD */
@@ -1448,7 +1075,6 @@ function loadData(): AppData {
   const primary = readEnvelope(STORAGE_KEY);
   if (primary) {
     deduplicateDataInPlace(primary);
-    attachBulkData(primary);
     scheduleFileBackup(primary); // ensure disk backup exists at startup
     return primary;
   }
@@ -1456,7 +1082,6 @@ function loadData(): AppData {
   if (backup) {
     console.warn('Primary storage corrupted or missing — recovered from backup');
     deduplicateDataInPlace(backup);
-    attachBulkData(backup);
     scheduleFileBackup(backup); // ensure disk backup exists at startup
     return backup;
   }
@@ -1469,7 +1094,6 @@ function loadData(): AppData {
         const recovered = sanitizeData(parsed);
         if (recovered.habits.length > 0 || recovered.checkIns.length > 0) {
           console.warn('Recovered from raw JSON emergency backup — re-saving as envelope');
-          attachBulkData(recovered);
           writeEnvelope(STORAGE_KEY, recovered);
           writeEnvelope(BACKUP_KEY, recovered);
           scheduleFileBackup(recovered);
@@ -1481,7 +1105,6 @@ function loadData(): AppData {
   // Last resort: try to read raw legacy JSON and migrate it
   const migrated = migrateLegacyPrimaryData();
   if (migrated) {
-    attachBulkData(migrated);
     return migrated;
   }
   // If we got here, all localStorage is empty or corrupt.
@@ -1598,12 +1221,9 @@ async function logStorageDiagnostics(): Promise<void> {
           ? (parsed as Record<string, unknown>).d as Record<string, unknown>
           : (parsed as Record<string, unknown>);
         const len = (k: string): number => (Array.isArray(d[k]) ? (d[k] as unknown[]).length : -1);
-        const bytes = (k: string): string => {
-          try { return kb(JSON.stringify(d[k] ?? null).length); } catch { return '?'; }
-        };
         envCensus =
           `envHabits=${len('habits')} envCheckins=${len('checkIns')} envEvents=${len('emotionalEvents')} ` +
-          `envEmoChecks=${len('emotionalChecks')} envProtocols=${bytes('protocols')} envSources=${bytes('ingestedSources')}`;
+          `envEmoChecks=${len('emotionalChecks')}`;
       } else {
         envCensus = 'env=missing';
       }
@@ -1788,7 +1408,6 @@ export async function attemptFileRecovery(): Promise<boolean> {
 
     console.info(`[LifeTrack] Filesystem recovery: restoring ${best.habits.length} habits, ${best.checkIns.length} check-ins, ${best.notes.length} notes.`);
     deduplicateDataInPlace(best);
-    quarantineJunkInto(best);
     writeEnvelope(STORAGE_KEY, best);
     writeEnvelope(BACKUP_KEY, best);
     try { localStorage.setItem(RAW_JSON_KEY, JSON.stringify(best)); } catch { /* best-effort */ }
@@ -1838,11 +1457,7 @@ function freshData(): AppData {
     challenges: [],
     personas: [],
     levers: [],
-    supplements: [],
-    supplementLogs: [],
-    patternTracks: [],
     reflections: [],
-    psychoHistory: [],
     routines: [],
     emotionalEvents: [],
     emotionalChecks: [],
@@ -1906,9 +1521,6 @@ export function restoreUpgradeBackup(backupKey: string): boolean {
     if (!parsed || typeof parsed !== 'object' || !('d' in parsed)) return false;
     const envelope = parsed as StorageEnvelope;
     const restored = sanitizeData(envelope.d);
-    // Rollback restores CORE; the knowledge library (bulk) stays at latest —
-    // reattach it so a core rollback never wipes reference data as a side effect.
-    attachBulkData(restored);
     writeEnvelope(STORAGE_KEY, restored);
     writeEnvelope(BACKUP_KEY, restored);
     data = restored;
@@ -1942,14 +1554,10 @@ export function pruneOldBackups(keepCount: number = 7): number {
 function writeEnvelope(key: string, data: AppData): boolean {
   if (!isLocalStorageAvailable()) return false;
   try {
-    // Core-only: the ~1.5MB knowledge-library bulk lives in BULK_KEY + files.
-    // Writing it inside every envelope choked the ~5MB localStorage quota
-    // until ALL writes failed silently and recent user data stopped persisting.
-    const { core } = stripBulk(data);
-    const json = JSON.stringify(core);
+    const json = JSON.stringify(data);
     const envelope: StorageEnvelope = {
       v: 1,
-      d: core,
+      d: data,
       h: fnv1a(json),
     };
     localStorage.setItem(key, JSON.stringify(envelope));
@@ -2155,9 +1763,6 @@ function doSave(d: AppData): void {
   }
   saveInFlight = true;
   try {
-    // Self-healing quarantine: whatever path mutated data (restore, import,
-    // legacy migration), junk entries never survive a save.
-    if (quarantineJunkInto(d) > 0) console.info('[LifeTrack] quarantined feed-junk habit(s) during save');
     const primaryOk = writeEnvelope(STORAGE_KEY, d);
     if (primaryOk) {
       const backupOk = writeEnvelope(BACKUP_KEY, d);
@@ -2165,8 +1770,6 @@ function doSave(d: AppData): void {
         // Backup failed — surface the warning (was previously silent).
         console.warn('Backup write failed; primary is persisted but backup may be stale.');
       }
-      // Bulk library rides separately (best-effort): core must never wait on it.
-      writeBulkData(stripBulk(d).bulk);
       lastSavedAt = Date.now();
       // Emergency raw JSON backup — bypasses envelope entirely.
       // Throttled to 5s: it's a full JSON.stringify of the whole dataset and
@@ -2439,38 +2042,6 @@ function backfillHabitRecords(): void {
 // Run once at startup so legacy data shows records immediately.
 backfillHabitRecords();
 
-// Seed the knowledge library on first load so the preference engine always has
-// curated, evidence-graded protocols to recommend (idempotent, local-only).
-if (Array.isArray(data.protocols) && data.protocols.length === 0) {
-  data.protocols = mergeProtocols([], SEED_PROTOCOLS);
-}
-
-// Seed the permanent auto-ingest feeds on first load (idempotent).
-// Covers BOTH fresh installs (feeds undefined) and legacy data where the key
-// exists as an empty array — otherwise auto-ingestion silently never runs and
-// feels "manual".
-if (!Array.isArray(data.feeds) || data.feeds.length === 0) {
-  data.feeds = DEFAULT_FEEDS.map((f) => ({ ...f, lastGuids: [] }));
-}
-
-// One-time quarantine: habits auto-created from raw feed items (arXiv announce
-// blocks, DOIs, paper titles) are archived, not deleted — non-destructive.
-// Idempotent: already-archived entries are left alone. Runs on module load AND
-// after every restore path (backup/file recovery), which otherwise would
-// resurrect un-quarantined copies.
-function quarantineJunkInto(d: AppData): number {
-  let n = 0;
-  for (const h of d.habits ?? []) {
-    if (!h.archived && isJunkyHabitName(h.name)) {
-      h.archived = true;
-      h.category = 'auto-cleanup';
-      n++;
-    }
-  }
-  return n;
-}
-quarantineJunkInto(data);
-
 // Note: diagnoseStorage() and restoreFromBackupIfNewer() are called by
 // the App component at mount time (not here) to avoid side-effects in tests.
 const listeners = new Set<() => void>();
@@ -2517,8 +2088,6 @@ export function restoreFromBackupIfNewer(): boolean {
   // Backup has more data — restore it as primary
   console.warn(`Restoring from backup: ${backup.habits.length} habits, ${backup.checkIns.length} check-ins, ${backup.skills?.length || 0} skills`);
   deduplicateDataInPlace(backup);
-  quarantineJunkInto(backup);
-  attachBulkData(backup);
   writeEnvelope(STORAGE_KEY, backup);
   writeEnvelope(BACKUP_KEY, backup);
   try { localStorage.setItem(RAW_JSON_KEY, JSON.stringify(backup)); } catch { /* ignore */ }
@@ -3252,7 +2821,7 @@ export function addJournalEntry(
   content: string,
   personality: JournalPersonality,
   response: string,
-  links?: { projectIds?: string[]; protocolIds?: string[]; habitIds?: string[] },
+  links?: { projectIds?: string[]; habitIds?: string[] },
   opts?: { local?: boolean },
 ): JournalEntry {
   const entry: JournalEntry = {
@@ -3264,7 +2833,6 @@ export function addJournalEntry(
   };
   if (links) {
     if (links.projectIds?.length) entry.projectIds = links.projectIds;
-    if (links.protocolIds?.length) entry.protocolIds = links.protocolIds;
     if (links.habitIds?.length) entry.habitIds = links.habitIds;
   }
   if (opts?.local) entry.local = true;
@@ -3273,15 +2841,14 @@ export function addJournalEntry(
   return entry;
 }
 
-/** Update the project / protocol / habit links attached to a journal entry. */
+/** Update the project / habit links attached to a journal entry. */
 export function updateJournalEntryLinks(
   id: string,
-  links: { projectIds?: string[]; protocolIds?: string[]; habitIds?: string[] },
+  links: { projectIds?: string[]; habitIds?: string[] },
 ): void {
   const entry = data.journalEntries.find((e) => e.id === id);
   if (!entry) return;
   if (links.projectIds) entry.projectIds = links.projectIds.length > 0 ? links.projectIds : undefined;
-  if (links.protocolIds) entry.protocolIds = links.protocolIds.length > 0 ? links.protocolIds : undefined;
   if (links.habitIds) entry.habitIds = links.habitIds.length > 0 ? links.habitIds : undefined;
   notify();
 }
@@ -3304,9 +2871,9 @@ export function deleteJournalEntry(id: string): void {
 }
 
 // --- Journal threads (v0.5.2): a question opens a persistent discussion ---
-// Clicking a "rien à écrire" prompt (or a psycho track question) starts a
-// thread. Every subsequent journal entry made from that thread is tagged with
-// its threadId, so the conversation is stored as data and can be reopened.
+// Clicking a "rien à écrire" prompt starts a thread. Every subsequent journal
+// entry made from that thread is tagged with its threadId, so the conversation
+// is stored as data and can be reopened.
 export function getJournalThreads(): JournalThread[] {
   return [...(data.journalThreads ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
@@ -3315,12 +2882,10 @@ export function getJournalThread(id: string): JournalThread | undefined {
   return (data.journalThreads ?? []).find((t) => t.id === id);
 }
 
-export function startJournalThread(opts: { question: string; patternId?: string; step?: number; emoji?: string }): JournalThread {
+export function startJournalThread(opts: { question: string; emoji?: string }): JournalThread {
   const thread: JournalThread = {
     id: crypto.randomUUID(),
     question: opts.question,
-    patternId: opts.patternId,
-    step: opts.step,
     emoji: opts.emoji,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -3347,22 +2912,6 @@ export function tagJournalEntryThread(entryId: string, threadId: string | undefi
     const thread = data.journalThreads.find((t) => t.id === threadId);
     if (thread) thread.updatedAt = new Date().toISOString();
   }
-  notify();
-}
-
-// --- Psychoanalysis history (v0.6.4): the chat is persisted, not volatile ---
-export function getPsychoHistory(): PsychoMessage[] {
-  return [...(data.psychoHistory ?? [])].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-}
-
-export function appendPsychoMessage(msg: Omit<PsychoMessage, 'createdAt'>): void {
-  if (!data.psychoHistory) data.psychoHistory = [];
-  data.psychoHistory.push({ ...msg, createdAt: new Date().toISOString() });
-  notify();
-}
-
-export function clearPsychoHistory(): void {
-  if (data.psychoHistory) data.psychoHistory = [];
   notify();
 }
 
@@ -3605,114 +3154,7 @@ export function deleteLever(id: string): void {
   notify();
 }
 
-// --- Supplements (v0.6.3) ---
-// A supplement is a substance taken on some days (magnesium, vit D, caffeine…).
-// It has a DOSE but no monthly goal/streak: a take is not a performance.
-// Intake is one record per (supplement, date); toggling twice removes it.
-export function getSupplements(): Supplement[] {
-  if (!data.supplements) data.supplements = [];
-  if (!data.supplementLogs) data.supplementLogs = [];
-  return [...data.supplements].sort((a, b) => a.name.localeCompare(b.name));
-}
-
-export function getSupplement(id: string): Supplement | undefined {
-  return (data.supplements ?? []).find((s) => s.id === id);
-}
-
-export function addSupplement(
-  name: string,
-  dose?: string,
-  notes?: string,
-  components?: unknown,
-): Supplement {
-  const trimmed = name.trim();
-  if (!trimmed) throw new Error('Supplement name cannot be empty');
-  const comps = sanitizeSupplementComponents(components);
-  const supplement: Supplement = {
-    id: crypto.randomUUID(),
-    name: trimmed,
-    ...(dose?.trim() ? { dose: dose.trim() } : {}),
-    ...(notes?.trim() ? { notes: notes.trim() } : {}),
-    ...(comps ? { components: comps } : {}),
-    createdAt: new Date().toISOString(),
-    archived: false,
-  };
-  if (!data.supplements) data.supplements = [];
-  data.supplements.push(supplement);
-  notify();
-  return supplement;
-}
-
-export function updateSupplement(id: string, updates: Partial<Pick<Supplement, 'name' | 'dose' | 'notes' | 'components' | 'archived'>>): void {
-  const s = (data.supplements ?? []).find((x) => x.id === id);
-  if (!s) return;
-  if (updates.name !== undefined) {
-    const trimmed = updates.name.trim();
-    if (trimmed) s.name = trimmed;
-  }
-  if (updates.dose !== undefined) {
-    const d = updates.dose.trim();
-    if (d) s.dose = d; else delete s.dose;
-  }
-  if (updates.notes !== undefined) {
-    const n = updates.notes.trim();
-    if (n) s.notes = n; else delete s.notes;
-  }
-  if (updates.components !== undefined) {
-    const comps = sanitizeSupplementComponents(updates.components);
-    if (comps) s.components = comps; else delete s.components;
-  }
-  if (updates.archived !== undefined) s.archived = updates.archived;
-  notify();
-}
-
-export function deleteSupplement(id: string): void {
-  data.supplements = (data.supplements ?? []).filter((s) => s.id !== id);
-  data.supplementLogs = (data.supplementLogs ?? []).filter((l) => l.supplementId !== id);
-  notify();
-}
-
-/** All intake logs, optionally filtered by supplement. */
-export function getSupplementLogs(supplementId?: string): SupplementLog[] {
-  const logs = data.supplementLogs ?? [];
-  return supplementId ? logs.filter((l) => l.supplementId === supplementId) : [...logs];
-}
-
-export function isSupplementTaken(supplementId: string, date: string): boolean {
-  return (data.supplementLogs ?? []).some((l) => l.supplementId === supplementId && l.date === date);
-}
-
-/** Toggle today's (or given day's) intake. Returns true when now taken. */
-export function toggleSupplementLog(supplementId: string, date?: string): boolean {
-  if (!data.supplementLogs) data.supplementLogs = [];
-  const key = date ?? toLocalDateKey(new Date());
-  if (!isValidDateKey(key)) return false;
-  const idx = data.supplementLogs.findIndex((l) => l.supplementId === supplementId && l.date === key);
-  if (idx >= 0) {
-    data.supplementLogs.splice(idx, 1);
-    notify();
-    return false;
-  }
-  data.supplementLogs.push({
-    id: crypto.randomUUID(),
-    supplementId,
-    date: key,
-    createdAt: new Date().toISOString(),
-  });
-  notify();
-  return true;
-}
-
-// --- Pattern progress (v0.5.2): progressive healing of psychoanalysis patterns ---
-export function getPatternTracks(): PatternTrack[] {
-  return [...(data.patternTracks ?? [])];
-}
-
-export function replacePatternTracks(tracks: PatternTrack[]): void {
-  data.patternTracks = tracks;
-  notify();
-}
-
+// --- Import helpers ---
 interface ImportedHabit {
   id: string;
   name: string;
@@ -3771,8 +3213,6 @@ export interface ImportMergeResult {
   mantrasRestored: number;
   chaosDimensionsRestored: number;
   leversImported: number;
-  supplementsImported: number;
-  supplementLogsImported: number;
   routinesRestored: number;
   emotionsRestored: number;
   journalRestored: number;
@@ -4036,8 +3476,6 @@ export function mergeImportedData(raw: unknown): ImportMergeResult {
     mantrasRestored: 0,
     chaosDimensionsRestored: 0,
     leversImported: 0,
-    supplementsImported: 0,
-    supplementLogsImported: 0,
     routinesRestored: 0,
     emotionsRestored: 0,
     journalRestored: 0,
@@ -4597,7 +4035,6 @@ export function mergeImportedData(raw: unknown): ImportMergeResult {
           createdAt: typeof j.createdAt === 'string' ? j.createdAt : new Date().toISOString(),
           habitIds: strArr(j.habitIds),
           projectIds: strArr(j.projectIds),
-          protocolIds: strArr(j.protocolIds),
           threadId: typeof j.threadId === 'string' ? j.threadId : undefined,
           local: j.local === true ? true : undefined,
         });
@@ -4610,7 +4047,7 @@ export function mergeImportedData(raw: unknown): ImportMergeResult {
   // --- Complete the merge: every remaining collection type, append-if-missing.
   // Historically mergeImportedData only covered habits + a few satellites, so
   // each reinstall silently dropped projects, missions, reflections, depressions,
-  // feeds, the knowledge library, etc. from the live store. This block closes
+  // etc. from the live store. This block closes
   // the gap generically: validated entries, matched by stable id (or natural
   // key), never overwritten, never dropped when valid.
   let miscRestored = 0;
@@ -4625,14 +4062,9 @@ export function mergeImportedData(raw: unknown): ImportMergeResult {
       data.depressions[date] = Math.round(v);
       miscRestored++;
     }
-    // projects / protocols / ingestedSources / feeds / obsidianNotes / missions /
-    // journalThreads: sanitized, append-if-missing by id.
+    // projects / missions / journalThreads: sanitized, append-if-missing by id.
     const idLists: [string, (x: unknown) => { id: string }[]][] = [
       ['projects', (x) => sanitizeProjects([x]) as { id: string }[]],
-      ['protocols', (x) => sanitizeProtocols([x]) as { id: string }[]],
-      ['ingestedSources', (x) => (Array.isArray([x]) ? [x] : []).filter((e: unknown) => e && typeof e === 'object' && 'id' in (e as object) && 'rawText' in (e as object)) as { id: string }[]],
-      ['feeds', (x) => sanitizeFeeds([x]) as { id: string }[]],
-      ['obsidianNotes', (x) => sanitizeObsidianNotes([x]) as { id: string }[]],
       ['missions', (x) => sanitizeMissions([x]) as { id: string }[]],
       ['journalThreads', (x) => (Array.isArray([x]) ? [x] : []).filter((t: unknown) => t && typeof t === 'object' && 'id' in (t as object) && 'question' in (t as object)) as { id: string }[]],
     ];
@@ -4660,29 +4092,6 @@ export function mergeImportedData(raw: unknown): ImportMergeResult {
       }
       if (wrote) (data as unknown as Record<string, unknown>)[key] = cur;
     }
-    // patternTracks: natural key = patternId (keep the furthest progress).
-    if (!data.patternTracks) data.patternTracks = [];
-    for (const x of arrOf('patternTracks')) {
-      if (!x || typeof x !== 'object' || !('patternId' in (x as object))) continue;
-      const p = x as Record<string, unknown>;
-      if (typeof p.patternId !== 'string' || !p.patternId) continue;
-      const ex = data.patternTracks.find((e) => e.patternId === p.patternId);
-      const step = typeof p.step === 'number' && Number.isFinite(p.step) ? Math.max(0, Math.floor(p.step)) : 0;
-      if (!ex) {
-        data.patternTracks.push({
-          patternId: p.patternId, step,
-          seenCount: typeof p.seenCount === 'number' && Number.isFinite(p.seenCount) ? Math.max(0, Math.floor(p.seenCount)) : 0,
-          lastSeen: typeof p.lastSeen === 'string' ? p.lastSeen : '',
-          createdAt: typeof p.createdAt === 'string' ? p.createdAt : new Date().toISOString(),
-        });
-        miscRestored++;
-      } else if (step > ex.step) {
-        ex.step = step;
-        if (typeof p.lastSeen === 'string' && p.lastSeen > ex.lastSeen) ex.lastSeen = p.lastSeen;
-        if (typeof p.seenCount === 'number' && Number.isFinite(p.seenCount)) ex.seenCount = Math.max(ex.seenCount, Math.floor(p.seenCount));
-        miscRestored++;
-      }
-    }
     // reflections: dedupe by id, fallback to dedupeKey.
     if (!data.reflections) data.reflections = [];
     for (const x of arrOf('reflections')) {
@@ -4705,22 +4114,6 @@ export function mergeImportedData(raw: unknown): ImportMergeResult {
         snoozedUntil: typeof r.snoozedUntil === 'string' ? r.snoozedUntil : undefined,
         timesAsked: typeof r.timesAsked === 'number' && Number.isFinite(r.timesAsked) ? Math.max(0, Math.floor(r.timesAsked)) : undefined,
         lastAskedAt: typeof r.lastAskedAt === 'string' ? r.lastAskedAt : undefined,
-      });
-      miscRestored++;
-    }
-    // psychoHistory: append entries not already present (role+content+createdAt).
-    if (!data.psychoHistory) data.psychoHistory = [];
-    for (const x of arrOf('psychoHistory')) {
-      if (!x || typeof x !== 'object') continue;
-      const m = x as Record<string, unknown>;
-      if (typeof m.content !== 'string' || (m.role !== 'user' && m.role !== 'assistant')) continue;
-      const createdAt = typeof m.createdAt === 'string' ? m.createdAt : '';
-      if (data.psychoHistory.some((e) => e.role === m.role && e.content === m.content && (e.createdAt ?? '') === createdAt)) continue;
-      data.psychoHistory.push({
-        role: m.role, content: m.content,
-        frame: typeof m.frame === 'string' ? m.frame : 'general',
-        patternId: typeof m.patternId === 'string' ? m.patternId : undefined,
-        createdAt: createdAt || new Date().toISOString(),
       });
       miscRestored++;
     }
@@ -4753,55 +4146,6 @@ export function mergeImportedData(raw: unknown): ImportMergeResult {
       createdAt: rawL.createdAt,
     });
     result.leversImported += 1;
-  }
-
-  // --- v0.6.3: Import supplements + their intake logs ---
-  // No habit references → no id remapping. Logs are deduped per
-  // (supplementId, date) and only kept when their supplement exists (after
-  // this import), so a partial file can't leave orphan logs behind.
-  {
-    if (!data.supplements) data.supplements = [];
-    if (!data.supplementLogs) data.supplementLogs = [];
-    const rawSupps = Array.isArray((raw as Record<string, unknown>).supplements)
-      ? (raw as Record<string, unknown>).supplements as unknown[]
-      : [];
-    for (const rawS of rawSupps) {
-      if (!isValidSupplement(rawS)) continue;
-      if (data.supplements.some((s) => s.id === rawS.id)) continue;
-      {
-        const comps = sanitizeSupplementComponents(rawS.components);
-        data.supplements.push({
-          id: rawS.id,
-          name: rawS.name,
-          ...(rawS.dose?.trim() ? { dose: rawS.dose.trim() } : {}),
-          ...(rawS.notes?.trim() ? { notes: rawS.notes.trim() } : {}),
-          ...(comps ? { components: comps } : {}),
-          createdAt: rawS.createdAt,
-          archived: typeof rawS.archived === 'boolean' ? rawS.archived : false,
-        });
-      }
-      result.supplementsImported += 1;
-    }
-    const knownIds = new Set(data.supplements.map((s) => s.id));
-    const haveKeys = new Set(data.supplementLogs.map((l) => `${l.supplementId}|${l.date}`));
-    const rawLogs = Array.isArray((raw as Record<string, unknown>).supplementLogs)
-      ? (raw as Record<string, unknown>).supplementLogs as unknown[]
-      : [];
-    for (const rawL of rawLogs) {
-      if (!isValidSupplementLog(rawL)) continue;
-      if (!knownIds.has(rawL.supplementId)) continue;
-      const key = `${rawL.supplementId}|${rawL.date}`;
-      if (haveKeys.has(key)) continue;
-      haveKeys.add(key);
-      data.supplementLogs.push({
-        id: rawL.id,
-        supplementId: rawL.supplementId,
-        date: rawL.date,
-        ...(rawL.note?.trim() ? { note: rawL.note.trim() } : {}),
-        createdAt: rawL.createdAt || new Date().toISOString(),
-      });
-      result.supplementLogsImported += 1;
-    }
   }
 
   // --- v0.3.2: Import custom urge types ---
@@ -5083,63 +4427,6 @@ export function getAverageDepression(days: string[] = []): number | null {
   return Math.round(values.reduce((s, v) => s + v, 0) / values.length);
 }
 
-// --- Obsidian notes ---
-export function getObsidianNotes(): ObsidianNote[] {
-  return data.obsidianNotes ?? [];
-}
-
-/** Import notes from a vault export. Replaces duplicates by fileName+content. */
-export function importObsidianNotes(notes: Omit<ObsidianNote, 'id'>[]): { added: number; replaced: number } {
-  const existing = [...(data.obsidianNotes ?? [])];
-  let added = 0;
-  let replaced = 0;
-  for (const n of notes) {
-    const idx = existing.findIndex((e) => e.fileName === n.fileName);
-    if (idx >= 0) {
-      if (existing[idx].content === n.content && existing[idx].vaultModifiedAt === n.vaultModifiedAt && !existing[idx].vaultMissing) continue;
-      existing[idx] = {
-        ...existing[idx],
-        content: n.content,
-        importedAt: n.importedAt,
-        ...(n.vaultModifiedAt !== undefined ? { vaultModifiedAt: n.vaultModifiedAt } : {}),
-        vaultMissing: false,
-      };
-      replaced++;
-    } else {
-      existing.push({ id: crypto.randomUUID(), ...n });
-      added++;
-    }
-    if (existing.length >= 500) break;
-  }
-  data.obsidianNotes = existing;
-  scheduleSave(data);
-  return { added, replaced };
-}
-
-export function removeObsidianNote(id: string): void {
-  data.obsidianNotes = (data.obsidianNotes ?? []).filter((n) => n.id !== id);
-  scheduleSave(data);
-}
-
-export function clearObsidianNotes(): void {
-  data.obsidianNotes = [];
-  scheduleSave(data);
-}
-
-/**
- * Mirror mode (opt-in): flag notes that no longer exist in the vault.
- * NEVER deletes anything — LifeTrack keeps the last known content and the UI
- * shows it as "supprimée du coffre". Unflags notes that reappeared.
- */
-export function applyVaultMirror(missingFileNames: string[]): void {
-  const missing = new Set(missingFileNames);
-  data.obsidianNotes = (data.obsidianNotes ?? []).map((n) => {
-    if (missing.has(n.fileName)) return n.vaultMissing ? n : { ...n, vaultMissing: true };
-    return n.vaultMissing ? { ...n, vaultMissing: false } : n;
-  });
-  scheduleSave(data);
-}
-
 // --- Missions ---
 export function getMissions(): Mission[] {
   return data.missions ?? [];
@@ -5184,11 +4471,14 @@ export function addEmotionalEvent(ev: Omit<import('./types').EmotionalEvent, 'id
 export function updateEmotionalEvent(id: string, patch: Partial<import('./types').EmotionalEvent>): void {
   data.emotionalEvents = (data.emotionalEvents ?? []).map((e) => (e.id === id ? { ...e, ...patch } : e));
   scheduleSave(data);
+  // Archive/restore must re-render immediately, otherwise the row looks stuck.
+  notify();
 }
 export function deleteEmotionalEvent(id: string): void {
   data.emotionalEvents = (data.emotionalEvents ?? []).filter((e) => e.id !== id);
   data.emotionalChecks = (data.emotionalChecks ?? []).filter((c) => c.eventId !== id);
   scheduleSave(data);
+  notify();
 }
 export function upsertEmotionalCheck(eventId: string, date: string, intensity: number, note?: string, intensities?: Record<string, number>, noteEmotions?: string[]): import('./types').EmotionalCheck {
   const cleanIntensities = intensities !== undefined ? sanitizeIntensityMap(intensities) : undefined;
@@ -5377,11 +4667,11 @@ export function seedWellbeingDefaults(): { outingGuard: boolean; protocol: boole
     if (!already) {
       let anchor = data.chaosDimensions
         .find((d) => d.id === 'emotional')
-        ?.triggers.find((t) => t.label === '🌧️ Protocole dépression');
+        ?.triggers.find((t) => t.label === 'Protocole dépression');
       if (!anchor) {
         const emo = data.chaosDimensions.find((d) => d.id === 'emotional');
         if (emo) {
-          anchor = { id: crypto.randomUUID(), label: '🌧️ Protocole dépression', weight: 0, active: true };
+          anchor = { id: crypto.randomUUID(), label: 'Protocole dépression', weight: 0, active: true };
           emo.triggers.push(anchor);
         }
       }
@@ -5552,11 +4842,13 @@ const DEFAULT_CHAOS: ChaosDimension[] = [
   // this dimension — distinct from Emotional (passing states) : this is the
   // slow background evaluation of self-worth (Rosenberg; Neff).
   { id: 'selfesteem', name: 'Estime de soi', triggers: [] },
-  // Desire: behaviours that activate sexual compulsion chain (triggers, not
-  // moral judgement). Distinct from Physical (body), Emotional (passing
-  // states), Spiritual (values) and Self-esteem (self-worth background).
-  // Linked habits (e.g. "No Porn") heat this dimension when missed.
+  // Desire: attraction, sexuality, longing — NOT addiction/compulsion.
+  // Linked habits heat this dimension when missed.
   { id: 'desire', name: 'Désir', triggers: [] },
+  // Discipline: self-control & recovery commitments (No PMO, Gym, phone out
+  // of reach…). Protective habits heat this dimension when missed — the
+  // pressure-to-relapse gauge.
+  { id: 'discipline', name: 'Discipline', triggers: [] },
 ];
 
 export function getDefaultChaosDimensions(): ChaosDimension[] {
@@ -5653,6 +4945,16 @@ export function getChaosDimensions(): ChaosDimension[] {
         ifThen: { cue: 'envie de café après 14h', action: 'thé + marche 5 min' },
       });
       scheduleSave(data);
+    }
+  }
+  // Migration: strip legacy emoji from the seeded depression-protocol anchor.
+  const emotionalDim = data.chaosDimensions.find((d) => d.id === 'emotional');
+  if (emotionalDim) {
+    for (const t of emotionalDim.triggers) {
+      if (t.label === '🌧️ Protocole dépression') {
+        t.label = 'Protocole dépression';
+        scheduleSave(data);
+      }
     }
   }
   // Backfill: tout trigger sans kind (données anciennes) devient 'violation'.
@@ -5775,9 +5077,8 @@ export function toggleChaosTrigger(dimId: string, triggerId: string): void {
  */
 export function maybeResetDailyPrinciples(todayKey?: string): boolean {
   const today = todayKey ?? toLocalDateKey(new Date());
-  let last = '';
   try {
-    last = getPreferences().lastPrincipleResetDay ?? '';
+    const last = getPreferences().lastPrincipleResetDay ?? '';
     if (last === today) return false;
     // First run (no stamp yet): stamp today without wiping — the fresh
     // day starts held, uncheck happens on the next day change.

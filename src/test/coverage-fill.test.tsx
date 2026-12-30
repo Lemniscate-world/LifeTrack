@@ -48,16 +48,12 @@ describe('App.tsx — History view removed', () => {
 });
 
 // ============================================================================
-// App.tsx — Stacks view navigation
+// App.tsx — Stacks view removed
 // ============================================================================
-describe('App.tsx — Stacks view', () => {
-  it('switches to Stacks tab and shows empty state when no stacks exist', async () => {
-    const user = userEvent.setup();
+describe('App.tsx — Stacks view removed', () => {
+  it('no longer exposes a Stacks tab', () => {
     render(<App />);
-
-    await user.click(screen.getByText('Stacks'));
-    // Should show the stacks view
-    expect(screen.getByText('Stacks')).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: /stacks/i })).toBeNull();
   });
 });
 
@@ -164,44 +160,43 @@ describe('Heatmap.tsx — future dates', () => {
 });
 
 // ============================================================================
-// App.tsx — View switching via Ctrl+1..6
+// App.tsx — View switching via Ctrl+number (Ctrl order = nav order)
 // ============================================================================
 describe('App.tsx — Ctrl+number tab switching', () => {
-  it('switches to Statistics view via Ctrl+2', async () => {
+  it('switches to Insights view via Ctrl+2', async () => {
     const user = userEvent.setup();
     addHabit('Test');
     render(<App />);
 
     await user.keyboard('{Control>}2{/Control}');
-    // Stats view should show
-    expect(screen.getByText('Statistics')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Insights/ }).className).toContain('active');
   });
 
-  it('switches to Stacks view via Ctrl+3', async () => {
+  it('switches to Chaos view via Ctrl+3', async () => {
     const user = userEvent.setup();
     addHabit('Test');
     render(<App />);
 
     await user.keyboard('{Control>}3{/Control}');
-    expect(screen.getByText('Stacks')).toBeInTheDocument();
+    expect(screen.getByText('Chaos Pressure')).toBeInTheDocument();
   });
 
-  it('switches to Insights view via Ctrl+5', async () => {
+  it('switches to Principles view via Ctrl+5', async () => {
     const user = userEvent.setup();
     addHabit('Test');
     render(<App />);
 
     await user.keyboard('{Control>}5{/Control}');
-    expect(screen.getByText('Insights')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Principes/ }).className).toContain('active');
   });
 
-  it('switches to Chaos via Ctrl+6', async () => {
+  it('switches to Correlations view via Ctrl+7', async () => {
     const user = userEvent.setup();
     addHabit('Test');
     render(<App />);
 
-    await user.keyboard('{Control>}6{/Control}');
-    expect(screen.getByText('Chaos Pressure')).toBeInTheDocument();
+    await user.keyboard('{Control>}7{/Control}');
+    expect(screen.getByRole('tab', { name: /Corr\./ }).className).toContain('active');
   });
 
   it('switches back to Grid via Ctrl+1', async () => {
@@ -209,8 +204,8 @@ describe('App.tsx — Ctrl+number tab switching', () => {
     addHabit('Test');
     render(<App />);
 
-    // Go to another view first (Ctrl+2 = Statistics)
-    await user.keyboard('{Control>}2{/Control}');
+    // Go to another view first (Ctrl+3 = Chaos)
+    await user.keyboard('{Control>}3{/Control}');
     // Then back to grid (Ctrl+1)
     await user.keyboard('{Control>}1{/Control}');
     // Grid view should be active — verify the habit appears

@@ -45,10 +45,6 @@ import {
   getConcentration,
   getMonthConcentrations,
   getAverageConcentration,
-  importObsidianNotes,
-  getObsidianNotes,
-  removeObsidianNote,
-  clearObsidianNotes,
   addMission,
   updateMission,
   deleteMission,
@@ -484,11 +480,11 @@ describe('Undo / Redo', () => {
 });
 
 describe('Chaos Tracker', () => {
-  it('seeds 10 default dimensions on a fresh store', () => {
+  it('seeds 11 default dimensions on a fresh store', () => {
     const dims = getChaosDimensions();
-    expect(dims).toHaveLength(10);
+    expect(dims).toHaveLength(11);
     const ids = dims.map((d) => d.id);
-    expect(ids).toEqual(expect.arrayContaining(['physical', 'financial', 'social', 'structural', 'spiritual', 'emotional', 'energy', 'selfesteem', 'desire']));
+    expect(ids).toEqual(expect.arrayContaining(['physical', 'financial', 'social', 'structural', 'spiritual', 'emotional', 'energy', 'selfesteem', 'desire', 'discipline']));
   });
 
   it('toggles a non-existent trigger gracefully (no manual triggers by default)', () => {
@@ -680,7 +676,7 @@ describe('Chaos Tracker', () => {
     // `energy`, whose seeded principles are re-added once by migration.
     resetChaos();
     const fresh = getChaosDimensions();
-    expect(fresh).toHaveLength(10);
+    expect(fresh).toHaveLength(11);
     for (const d of fresh) {
       if (d.id === 'startup') expect(d.triggers.map(t => t.label)).toEqual(['No LLM or models with 55+ Intelligence']);
       else if (d.id === 'energy') expect(d.triggers.map(t => t.label)).toEqual(['Pas de café après 14h']);
@@ -870,9 +866,9 @@ describe('Chaos Tracker', () => {
     expect(a).toBe(b); // same reference — by design, for reactivity
   });
 
-  it('all 10 default dimensions exist with empty triggers (auto-only)', () => {
+  it('all 11 default dimensions exist with empty triggers (auto-only)', () => {
     const dims = getChaosDimensions();
-    expect(dims).toHaveLength(10);
+    expect(dims).toHaveLength(11);
     for (const d of dims) {
       if (d.id === 'startup') expect(d.triggers.map(t => t.label)).toEqual(['No LLM or models with 55+ Intelligence']);
       else if (d.id === 'energy') expect(d.triggers.map(t => t.label)).toEqual(['Pas de café après 14h']);
@@ -1766,7 +1762,6 @@ describe('Energy tracking', () => {
       challenges: [],
       personas: [],
       levers: [],
-      patternTracks: [],
       reflections: [],
       preferences: { darkMode: false, theme: '' },
     }));
@@ -1846,7 +1841,6 @@ describe('Concentration tracking', () => {
       challenges: [],
       personas: [],
       levers: [],
-      patternTracks: [],
       reflections: [],
       preferences: { darkMode: false, theme: '' },
     }));
@@ -1856,86 +1850,6 @@ describe('Concentration tracking', () => {
     expect(getConcentration('2026-07-03')).toBeUndefined();
     expect(getConcentration('2026-07-04')).toBeUndefined();
     expect(getConcentration('not-a-date')).toBeUndefined();
-  });
-});
-
-describe('Obsidian notes in store', () => {
-  it('imports new notes and replaces duplicates by fileName', () => {
-    const r1 = importObsidianNotes([
-      { fileName: 'a.md', content: 'fatigue', importedAt: '2026-08-01T00:00:00Z' },
-      { fileName: 'b.md', content: 'victoire', importedAt: '2026-08-01T00:00:00Z' },
-    ]);
-    expect(r1.added).toBe(2);
-    expect(r1.replaced).toBe(0);
-
-    const r2 = importObsidianNotes([
-      { fileName: 'a.md', content: 'fatigue stress', importedAt: '2026-08-02T00:00:00Z' },
-      { fileName: 'c.md', content: 'focus', importedAt: '2026-08-02T00:00:00Z' },
-    ]);
-    expect(r2.added).toBe(1);
-    expect(r2.replaced).toBe(1);
-
-    const notes = getObsidianNotes();
-    expect(notes.length).toBe(3);
-    expect(notes.find((n) => n.fileName === 'a.md')?.content).toBe('fatigue stress');
-    expect(notes.find((n) => n.fileName === 'c.md')).toBeDefined();
-  });
-
-  it('skips notes already present with identical content', () => {
-    importObsidianNotes([{ fileName: 'a.md', content: 'hello', importedAt: '2026-08-01T00:00:00Z' }]);
-    const r = importObsidianNotes([{ fileName: 'a.md', content: 'hello', importedAt: '2026-08-01T00:00:00Z' }]);
-    expect(r.added).toBe(0);
-    expect(r.replaced).toBe(0);
-  });
-
-  it('removes and clears notes', () => {
-    importObsidianNotes([
-      { fileName: 'a.md', content: 'x', importedAt: '2026-08-01T00:00:00Z' },
-      { fileName: 'b.md', content: 'y', importedAt: '2026-08-01T00:00:00Z' },
-    ]);
-    const id = getObsidianNotes()[0].id;
-    removeObsidianNote(id);
-    expect(getObsidianNotes().length).toBe(1);
-    clearObsidianNotes();
-    expect(getObsidianNotes()).toEqual([]);
-  });
-
-  it('sanitizes corrupt obsidianNotes on load and caps note size', () => {
-    localStorage.setItem('lifetrack-data', JSON.stringify({
-      habits: [],
-      checkIns: [],
-      notes: [],
-      chaosDimensions: [],
-      achievementCategories: [],
-      mantras: [],
-      mantraSettings: { morningEnabled: true, eveningEnabled: true, morningTime: '08:00', eveningTime: '20:00', showOnEntry: true, lastMorningDate: '', lastEveningDate: '', lastEntryDate: '' },
-      skills: [],
-      capacities: [],
-      capacityRatings: [],
-      moods: {},
-      energies: {},
-      experiments: [],
-      urges: [],
-      customUrgeTypes: [],
-      journalEntries: [],
-      journalThreads: [],
-      challenges: [],
-      personas: [],
-      levers: [],
-      patternTracks: [],
-      reflections: [],
-      preferences: { darkMode: false, theme: '' },
-      obsidianNotes: [
-        { id: 'n1', fileName: 'ok.md', content: 'valid'.repeat(50_000), importedAt: '2026-08-01T00:00:00Z' },
-        { id: 'n2', fileName: 'bad-no-content.md', importedAt: '2026-08-01T00:00:00Z' },
-        'not-an-object',
-      ],
-    }));
-    resetStore();
-    const notes = getObsidianNotes();
-    expect(notes.length).toBe(1);
-    expect(notes[0].id).toBe('n1');
-    expect(notes[0].content.length).toBeLessThanOrEqual(200_000);
   });
 });
 
@@ -1998,7 +1912,6 @@ describe('Missions in store', () => {
       challenges: [],
       personas: [],
       levers: [],
-      patternTracks: [],
       reflections: [],
       preferences: { darkMode: false, theme: '' },
       missions: [
@@ -2015,34 +1928,24 @@ describe('Missions in store', () => {
   });
 });
 
-describe('Knowledge engine defaults (zero-touch)', () => {
-  it('defaults every automation switch to ON except opt-in ones', () => {
+describe('Preference defaults (zero-touch)', () => {
+  it('enables auto-missions by default', () => {
     resetStore();
     const prefs = getPreferences();
-    expect(prefs.autoIngestEnabled).not.toBe(false);
-    expect(prefs.autostartEnabled).not.toBe(false);
-    expect(prefs.ingestAiEnabled).not.toBe(false);
-    expect(prefs.knowledgeAutoSuggest).not.toBe(false);
     expect(prefs.missionAutoEnabled).not.toBe(false);
-    // knowledgeAutoAdopt is opt-in (default OFF): never auto-create habits.
-    expect(prefs.knowledgeAutoAdopt).not.toBe(true);
   });
 
-  it('keeps explicit opt-outs when stored', () => {
+  it('keeps an explicit opt-out when stored', () => {
     localStorage.setItem('lifetrack-data', JSON.stringify({
       habits: [], checkIns: [], notes: [], chaosDimensions: [], achievementCategories: [],
       mantras: [], mantraSettings: { morningEnabled: true, eveningEnabled: true, morningTime: '08:00', eveningTime: '20:00', showOnEntry: true, lastMorningDate: '', lastEveningDate: '', lastEntryDate: '' },
       skills: [], capacities: [], capacityRatings: [], moods: {}, experiments: [], urges: [],
       customUrgeTypes: [], journalEntries: [], journalThreads: [], challenges: [], personas: [],
-      levers: [], patternTracks: [], reflections: [],
-      preferences: { darkMode: false, theme: '', autoIngestEnabled: false, autostartEnabled: false, ingestAiEnabled: false, missionAutoEnabled: false, knowledgeAutoAdopt: false },
+      levers: [], reflections: [],
+      preferences: { darkMode: false, theme: '', missionAutoEnabled: false },
     }));
     resetStore();
     const prefs = getPreferences();
-    expect(prefs.autoIngestEnabled).toBe(false);
-    expect(prefs.autostartEnabled).toBe(false);
-    expect(prefs.ingestAiEnabled).toBe(false);
     expect(prefs.missionAutoEnabled).toBe(false);
-    expect(prefs.knowledgeAutoAdopt).toBe(false);
   });
 });

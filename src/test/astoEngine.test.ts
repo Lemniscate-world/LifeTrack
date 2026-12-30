@@ -60,7 +60,6 @@ describe('astoEngine.runAutoAsto', () => {
       challenges: [],
       personas: [],
       levers: [],
-      patternTracks: [],
       reflections: [],
       preferences: { darkMode: false, theme: '', missionAutoEnabled: false },
     }));

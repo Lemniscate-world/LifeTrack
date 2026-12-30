@@ -10,7 +10,6 @@
 import type { Capacity, CapacityRating, Challenge, CheckIn, Experiment, Habit, Lever, Note, Persona, Project, Skill, UrgeEntry } from './types';
 import { isPartialCheckIn } from './types';
 import { moodRank } from './correlations';
-import { detectNegativePatterns } from './psychoanalysis';
 import { classifyHabitKind } from './deepInsights';
 import { toDateKey, fromDateKey, daysBetween } from './dates';
 import { weeklyBoss, mondayOf } from './boss';
@@ -365,8 +364,6 @@ export interface MedalContext {
   projects?: Project[];
   /** N=1 experiments: completed-with-conclusion feeds medals. */
   experiments?: Experiment[];
-  /** Knowledge protocols adopted as habits (library put into practice). */
-  protocolsAdopted?: number;
   /** Answered reflection questions (the loop observe → question → answer). */
   reflectionsAnswered?: number;
 }
@@ -542,7 +539,7 @@ export function computeMedals(
   const leverCount = (ctx.levers ?? []).length;
   const personaCount = (ctx.personas ?? []).length;
   const journalCount = ctx.journalCount ?? 0;
-  // --- Life-intelligence metrics (v0.6.3): projects, experiments, knowledge ---
+  // --- Life-intelligence metrics (v0.6.3): projects, experiments ---
   const projectsDone = (ctx.projects ?? []).filter((p) => p.status === 'done').length;
   const projectsActive = (ctx.projects ?? []).filter((p) => p.status === 'active').length;
   const projectTasksDone = (ctx.projects ?? []).reduce(
@@ -552,10 +549,8 @@ export function computeMedals(
     (e) => e.status === 'completed' && e.conclusion.trim().length > 0,
   ).length;
   const experimentsActive = (ctx.experiments ?? []).filter((e) => e.status === 'active').length;
-  const protocolsAdopted = ctx.protocolsAdopted ?? 0;
 
-  // --- Deep metrics (v0.5.2): patterns, surf rate, mood trajectory, lever effect ---
-  const patternCount = detectNegativePatterns(checkIns, notes, ctx.urges ?? []).length;
+  // --- Deep metrics (v0.5.2): surf rate, mood trajectory, lever effect ---
   const surfRate = urgesLogged > 0 ? surfed / urgesLogged : 0;
   const leverWithEffect = (ctx.levers ?? []).some((l) => Boolean(l.effect));
   // Mood trajectory: average mood rank of the most recent ≤14 logged days vs the
@@ -697,10 +692,7 @@ export function computeMedals(
     { id: 'journal-10', name: 'Journaling Habit', emoji: '📓', description: 'Write 10 journal entries', tier: 0, earned: journalCount >= 10, progress: pct(journalCount, 10), category: 'Reflection' },
     { id: 'journal-50', name: 'Deep Journaler', emoji: '🖋️', description: 'Write 50 journal entries', tier: 1, earned: journalCount >= 50, progress: pct(journalCount, 50), category: 'Reflection' },
 
-    // ---- Deep analytics (v0.5.2): patterns, mood trajectory, surf balance ----
-    { id: 'pattern-1', name: 'Détective de soi', emoji: '🕵️', description: 'Repérer 1 schéma négatif dans ses écrits', tier: 0, earned: patternCount >= 1, progress: pct(patternCount, 1), category: 'Reflection' },
-    { id: 'pattern-3', name: 'Cartographe mental', emoji: '🗺️', description: 'Repérer 3 schémas négatifs distincts', tier: 1, earned: patternCount >= 3, progress: pct(patternCount, 3), category: 'Reflection' },
-    { id: 'pattern-6', name: 'Voyageur·se de l\'esprit', emoji: '🧭', description: 'Repérer 6 schémas négatifs distincts', tier: 2, earned: patternCount >= 6, progress: pct(patternCount, 6), category: 'Reflection' },
+    // ---- Deep analytics (v0.5.2): mood trajectory, surf balance ----
     { id: 'surf-balance', name: 'Maître des vagues', emoji: '🏄', description: 'Surfer ≥50% des urges (10 ou plus)', tier: 0, earned: urgesLogged >= 10 && surfRate >= 0.5, progress: pct(surfRate, 0.5), category: 'Urge' },
     { id: 'mood-rising', name: 'Humeur en hausse', emoji: '🌅', description: 'Humeur moyenne récente meilleure que la précédente', tier: 0, earned: moodRising, progress: moodRising ? 100 : 50, category: 'Reflection' },
     { id: 'lever-effect', name: 'Scientifique personnel', emoji: '🔬', description: 'Documenter l\'effet d\'au moins un levier', tier: 0, earned: leverWithEffect, progress: leverWithEffect ? 100 : 50, category: 'Self' },
@@ -769,7 +761,7 @@ export function computeMedals(
     { id: 'reflection-5', name: 'Sage', emoji: '🦉', description: 'Répondre à 5 questions du moteur', tier: 1, earned: reflections >= 5, progress: pct(reflections, 5), category: 'Reflection' },
     { id: 'project-tasks-100', name: 'Machine à livrer', emoji: '🏭', description: '100 tâches de projet terminées', tier: 1, earned: projectTasksDone >= 100, progress: pct(projectTasksDone, 100), category: 'Projets' },
 
-    // ---- Life intelligence (v0.6.3): projects, experiments, knowledge ----
+    // ---- Life intelligence (v0.6.3): projects, experiments ----
     { id: 'project-1', name: 'Bâtisseur', emoji: '🏗️', description: 'Conclure 1 projet (statut done)', tier: 0, earned: projectsDone >= 1, progress: pct(projectsDone, 1), category: 'Projets' },
     { id: 'project-3', name: 'Sériel', emoji: '📚', description: 'Conclure 3 projets', tier: 1, earned: projectsDone >= 3, progress: pct(projectsDone, 3), category: 'Projets' },
     { id: 'project-5', name: 'Empire building', emoji: '🌆', description: 'Conclure 5 projets', tier: 2, earned: projectsDone >= 5, progress: pct(projectsDone, 5), category: 'Projets' },
@@ -779,9 +771,6 @@ export function computeMedals(
     { id: 'exp-3', name: 'Labo personnel', emoji: '🔬', description: 'Conclure 3 expériences N=1', tier: 1, earned: experimentsConcluded >= 3, progress: pct(experimentsConcluded, 3), category: 'N=1' },
     { id: 'exp-5', name: 'Méthode scientifique', emoji: '⚗️', description: 'Conclure 5 expériences N=1', tier: 2, earned: experimentsConcluded >= 5, progress: pct(experimentsConcluded, 5), category: 'N=1' },
     { id: 'exp-running', name: 'En expérimentation', emoji: '🫗', description: 'Garder 1 expérience active en cours', tier: 0, earned: experimentsActive >= 1, progress: experimentsActive >= 1 ? 100 : 0, category: 'N=1' },
-    { id: 'knowledge-1', name: 'Passage à l\'acte', emoji: '📖', description: 'Adopter 1 protocole de la bibliothèque en habitude', tier: 0, earned: protocolsAdopted >= 1, progress: pct(protocolsAdopted, 1), category: 'Savoir' },
-    { id: 'knowledge-5', name: 'Étudiant du corps', emoji: '🧬', description: 'Adopter 5 protocoles', tier: 1, earned: protocolsAdopted >= 5, progress: pct(protocolsAdopted, 5), category: 'Savoir' },
-    { id: 'knowledge-10', name: 'Bibliothèque vivante', emoji: '🏛️', description: 'Adopter 10 protocoles', tier: 2, earned: protocolsAdopted >= 10, progress: pct(protocolsAdopted, 10), category: 'Savoir' },
   ];
 
   return defs;

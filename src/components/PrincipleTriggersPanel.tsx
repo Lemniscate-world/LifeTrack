@@ -50,12 +50,15 @@ export default function PrincipleTriggersPanel({
   const [draftSteps, setDraftSteps] = useState<{ label: string; habitId?: string }[]>([]);
   const [newStepLabel, setNewStepLabel] = useState('');
   const [newStepHabit, setNewStepHabit] = useState('');
+  const [addOpen, setAddOpen] = useState(false);
 
   const rootClass = variant === 'compact' ? 'principles-panel principles-panel--compact' : 'principles-panel';
+  const isCompact = variant === 'compact';
+  const showAddForm = !isCompact || addOpen;
 
   return (
     <div className={rootClass} style={{ '--dim-accent': accent } as CSSProperties}>
-      {triggers.length === 0 && (
+      {triggers.length === 0 && !isCompact && (
         <p className="principles-panel-empty">
           Aucun principe — ajoute celui qui, non respecté, fait chuter cette dimension.
         </p>
@@ -65,12 +68,16 @@ export default function PrincipleTriggersPanel({
         {triggers.map((trigger) => {
           const routines = getRoutinesForTrigger(trigger.id);
           const isFormOpen = newRoutineTrigger === trigger.id;
+          const held = trigger.active;
           return (
             <li
               key={trigger.id}
-              className={`principles-panel-item ${!trigger.active ? 'is-active' : ''}`}
+              className={`principles-panel-item ${held ? 'is-held' : 'is-violated'}`}
             >
-              <label className="principles-panel-row">
+              <label
+                className="principles-panel-row"
+                title={isCompact ? `Type d'event : ${CHAOS_EVENT_KIND_LABELS[trigger.kind ?? 'violation']}` : undefined}
+              >
                 <input
                   type="checkbox"
                   className="principles-panel-check"
@@ -79,16 +86,23 @@ export default function PrincipleTriggersPanel({
                   aria-label={`Marquer ${trigger.label} comme ${trigger.active ? 'violé' : 'tenu'}`}
                 />
                 <span className="principles-panel-text">{trigger.label}</span>
-                <span className="principles-panel-kind" title={`Type d'event : ${CHAOS_EVENT_KIND_LABELS[trigger.kind ?? 'violation']}`}>
-                  {CHAOS_EVENT_KIND_LABELS[trigger.kind ?? 'violation']}
+                {!isCompact && (
+                  <span className="principles-panel-kind" title={`Type d'event : ${CHAOS_EVENT_KIND_LABELS[trigger.kind ?? 'violation']}`}>
+                    {CHAOS_EVENT_KIND_LABELS[trigger.kind ?? 'violation']}
+                  </span>
+                )}
+                <span
+                  className={`principles-panel-weight ${trigger.weight > 0 ? (held ? 'is-held' : 'is-violated') : 'is-zero'}`}
+                  title={trigger.weight > 0 ? (held ? `Tenu : réduit le chaos de ${trigger.weight}%` : `Violé : ajoute ${trigger.weight}% au chaos`) : 'Poids 0 : ancre de routine, sans impact sur le chaos'}
+                >
+                  {trigger.weight > 0 ? `${held ? '−' : '+'}${trigger.weight}%` : '0%'}
                 </span>
-                <span className="principles-panel-weight">+{trigger.weight}%</span>
-                <span className={`principles-panel-pill ${!trigger.active ? 'is-on' : ''}`}>
-                  {trigger.active ? 'tenu' : 'violé'}
+                <span className={`principles-panel-pill ${held ? 'is-held' : 'is-violated'}`}>
+                  {held ? 'tenu' : 'violé'}
                 </span>
               </label>
 
-              {editingLabelId === trigger.id ? (
+              {!isCompact && (editingLabelId === trigger.id ? (
                 <div className="principles-panel-rename-form">
                   <input
                     value={labelDraft}
@@ -133,33 +147,37 @@ export default function PrincipleTriggersPanel({
                 >
                   ✎ Renommer
                 </button>
-              )}
+              ))}
 
               {trigger.ifThen ? (
                 <p className="principles-panel-ifthen" title="Bouclier du moment T">
                   🛡️ Si {trigger.ifThen.cue} → {trigger.ifThen.action}
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-ghost principles-panel-step-edit"
-                    onClick={() => {
-                      setIfThenCue(trigger.ifThen!.cue);
-                      setIfThenAction(trigger.ifThen!.action);
-                      setIfThenEditing(trigger.id);
-                    }}
-                    title="Modifier le si-alors"
-                  >
-                    ✎
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-ghost principles-panel-step-edit"
-                    onClick={() => setTriggerIfThen(dimensionId, trigger.id, null)}
-                    title="Supprimer le si-alors"
-                  >
-                    ×
-                  </button>
+                  {!isCompact && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost principles-panel-step-edit"
+                        onClick={() => {
+                          setIfThenCue(trigger.ifThen!.cue);
+                          setIfThenAction(trigger.ifThen!.action);
+                          setIfThenEditing(trigger.id);
+                        }}
+                        title="Modifier le si-alors"
+                      >
+                        ✎
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost principles-panel-step-edit"
+                        onClick={() => setTriggerIfThen(dimensionId, trigger.id, null)}
+                        title="Supprimer le si-alors"
+                      >
+                        ×
+                      </button>
+                    </>
+                  )}
                 </p>
-              ) : ifThenEditing === trigger.id ? (
+              ) : !isCompact && ifThenEditing === trigger.id ? (
                 <div className="principles-panel-ifthen-form">
                   <input
                     placeholder="Si… (ex. on me propose des œufs)"
@@ -195,7 +213,7 @@ export default function PrincipleTriggersPanel({
                     OK
                   </button>
                 </div>
-              ) : (
+              ) : !isCompact ? (
                 <button
                   type="button"
                   className="btn btn-sm btn-ghost principles-panel-add-ifthen"
@@ -208,7 +226,7 @@ export default function PrincipleTriggersPanel({
                 >
                   + Si-alors
                 </button>
-              )}
+              ) : null}
 
               {variant === 'full' && routines.length > 0 && (
                 <details
@@ -372,54 +390,76 @@ export default function PrincipleTriggersPanel({
         })}
       </ul>
 
-      <div className="principles-panel-add">
-        <input
-          type="text"
-          placeholder={addPlaceholder}
-          value={newLabel}
-          onChange={(e) => setNewLabel(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && newLabel.trim()) {
-              addChaosTrigger(dimensionId, newLabel.trim(), newWeight, newKind);
-              setNewLabel('');
-            }
-          }}
-        />
-        <select
-          value={newKind}
-          onChange={(e) => setNewKind(e.target.value as ChaosEventKind)}
-          aria-label="Type d'event"
-          title="Type d'event (rejet, conflit, tentation…)"
-          className="principles-panel-kind-select"
-        >
-          {CHAOS_EVENT_KINDS.map((k) => (
-            <option key={k} value={k}>{CHAOS_EVENT_KIND_LABELS[k]}</option>
-          ))}
-        </select>
-        <div className="principles-panel-weight-field">
-          <input
-            type="number"
-            min={0}
-            max={100}
-            value={newWeight}
-            onChange={(e) => setNewWeight(parseInt(e.target.value, 10) || 0)}
-            aria-label="Impact en pourcentage"
-          />
-          <span>%</span>
-        </div>
+      {isCompact && !addOpen ? (
         <button
           type="button"
-          className="btn btn-sm btn-primary"
-          onClick={() => {
-            const label = newLabel.trim();
-            if (!label) return;
-            addChaosTrigger(dimensionId, label, newWeight, newKind);
-            setNewLabel('');
-          }}
+          className="btn btn-sm btn-ghost principles-panel-add-toggle"
+          onClick={() => setAddOpen(true)}
         >
-          {addButtonLabel}
+          + Ajouter un principe
         </button>
-      </div>
+      ) : showAddForm && (
+        <div className="principles-panel-add">
+          <input
+            type="text"
+            placeholder={addPlaceholder}
+            aria-label={addPlaceholder}
+            autoFocus={isCompact}
+            value={newLabel}
+            onChange={(e) => setNewLabel(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && newLabel.trim()) {
+                addChaosTrigger(dimensionId, newLabel.trim(), newWeight, newKind);
+                setNewLabel('');
+              }
+              if (isCompact && e.key === 'Escape') setAddOpen(false);
+            }}
+          />
+          <select
+            value={newKind}
+            onChange={(e) => setNewKind(e.target.value as ChaosEventKind)}
+            aria-label="Type d'event"
+            title="Type d'event (rejet, conflit, tentation…)"
+            className="principles-panel-kind-select"
+          >
+            {CHAOS_EVENT_KINDS.map((k) => (
+              <option key={k} value={k}>{CHAOS_EVENT_KIND_LABELS[k]}</option>
+            ))}
+          </select>
+          <div className="principles-panel-weight-field">
+            <input
+              type="number"
+              min={0}
+              max={100}
+              value={newWeight}
+              onChange={(e) => setNewWeight(parseInt(e.target.value, 10) || 0)}
+              aria-label="Impact en pourcentage"
+            />
+            <span>%</span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={() => {
+              const label = newLabel.trim();
+              if (!label) return;
+              addChaosTrigger(dimensionId, label, newWeight, newKind);
+              setNewLabel('');
+            }}
+          >
+            {addButtonLabel}
+          </button>
+          {isCompact && (
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={() => setAddOpen(false)}
+            >
+              Fermer
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

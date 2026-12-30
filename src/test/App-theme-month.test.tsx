@@ -48,17 +48,17 @@ describe('Month navigation', () => {
   it('navigates to previous month', async () => {
     const user = userEvent.setup();
     render(<App />);
-    const initial = screen.getByText(/2026/).textContent;
+    const initial = document.querySelector('.month-label')!.textContent;
     await user.click(document.querySelectorAll('.month-arrow')[0]);
-    expect(screen.getByText(/2026/).textContent).not.toBe(initial);
+    expect(document.querySelector('.month-label')!.textContent).not.toBe(initial);
   });
 
   it('navigates to next month', async () => {
     const user = userEvent.setup();
     render(<App />);
-    const initial = screen.getByText(/2026/).textContent;
+    const initial = document.querySelector('.month-label')!.textContent;
     await user.click(document.querySelectorAll('.month-arrow')[1]);
-    expect(screen.getByText(/2026/).textContent).not.toBe(initial);
+    expect(document.querySelector('.month-label')!.textContent).not.toBe(initial);
   });
 });
 
@@ -84,10 +84,10 @@ describe('Empty state', () => {
 describe('Navbar', () => {
   it('renders all tabs', () => {
     render(<App />);
-    for (const tab of ['Grid', 'Statistics', 'Stacks', 'Chaos', 'Insights']) {
+    for (const tab of ['Grid', 'Chaos', 'Insights']) {
       expect(screen.getByText(tab)).toBeInTheDocument();
     }
-    for (const removed of ['History', 'Gains']) {
+    for (const removed of ['History', 'Gains', 'Statistics', 'Skills', 'Urges Book', 'Stacks']) {
       expect(screen.queryByText(removed)).toBeNull();
     }
   });

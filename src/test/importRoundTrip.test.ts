@@ -203,37 +203,25 @@ describe('import preserves habit meaning (Gym/selfesteem regression)', () => {
         id: 'p1', name: 'P', createdAt: '2026-09-01T00:00:00Z', status: 'active',
         habitIds: [], tasks: [],
       }, { name: 'no-id' }],
-      protocols: [{ id: 'pr1', title: 'T', source: 'S', claim: 'C', evidenceLevel: 'low', domain: 'sleep', protocol: 'P', keywords: [] }],
-      ingestedSources: [{ id: 's1', title: 'T', rawText: 'R', createdAt: '2026-09-01T00:00:00Z', ingested: true }],
-      feeds: [{ id: 'f1', url: 'https://x', title: 'X', enabled: true, createdAt: '2026-09-01T00:00:00Z', lastGuids: [] }],
-      obsidianNotes: [{ id: 'o1', fileName: 'a.md', content: 'c', importedAt: '2026-09-01T00:00:00Z' }],
       missions: [{
         id: 'm1', name: 'M', habitIds: [], window: { kind: 'fixed', startDate: '2026-09-01', endDate: '2026-09-30' },
         createdAt: '2026-09-01T00:00:00Z', status: 'active',
       }],
       journalThreads: [{ id: 't1', question: 'Q?' }],
-      patternTracks: [{ patternId: 'pp', step: 2, seenCount: 3, lastSeen: '2026-09-01', createdAt: '2026-09-01T00:00:00Z' }],
       reflections: [{
         id: 'r1', kind: 'streak', title: 'T', question: 'Q?', context: 'C', habitIds: [],
         dedupeKey: 'dk1', createdAt: '2026-09-01T00:00:00Z', status: 'open',
       }],
-      psychoHistory: [{ role: 'user', content: 'hi', frame: 'general', createdAt: '2026-09-01T00:00:00Z' }],
       dismissedRecs: ['rec-a', '', 42],
     });
-    expect(r.miscRestored).toBeGreaterThan(10);
+    expect(r.miscRestored).toBeGreaterThan(5);
     const d = exportAllData();
     expect(d.depressions?.['2026-09-01']).toBe(72);
     expect(d.depressions?.['bad-date']).toBeUndefined();
     expect(d.projects?.map((p) => p.id)).toEqual(['p1']);
-    expect(d.protocols?.map((p) => p.id)).toEqual(['pr1']);
-    expect(d.ingestedSources?.map((p) => p.id)).toEqual(['s1']);
-    expect(d.feeds?.map((p) => p.id)).toEqual(['f1']);
-    expect(d.obsidianNotes?.map((p) => p.id)).toEqual(['o1']);
     expect(d.missions?.map((p) => p.id)).toEqual(['m1']);
     expect(d.journalThreads?.map((p) => p.id)).toEqual(['t1']);
-    expect(d.patternTracks?.map((p) => p.patternId)).toEqual(['pp']);
     expect(d.reflections?.map((p) => p.id)).toEqual(['r1']);
-    expect(d.psychoHistory).toHaveLength(1);
     expect(d.dismissedRecs).toEqual(['rec-a']);
     // Idempotent: second identical merge adds nothing.
     const before = r.miscRestored;

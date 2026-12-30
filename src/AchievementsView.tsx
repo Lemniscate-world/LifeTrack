@@ -54,7 +54,7 @@ import {
   phraseOfDay,
 } from './wins';
 import { computeAutoAchievements } from './autoAchievements';
-import { countAdoptedProtocols } from './preferences';
+import Icon from './components/Icon';
 import type { Note } from './types';
 
 export default function AchievementsView() {
@@ -139,7 +139,6 @@ export default function AchievementsView() {
         emotionalClosures: (data.emotionalEvents ?? []).filter((e) => e.closureNote).length,
         projects: data.projects ?? [],
         experiments: data.experiments ?? [],
-        protocolsAdopted: countAdoptedProtocols(data.protocols ?? [], data.habits),
         reflectionsAnswered: (data.reflections ?? []).filter((r) => r.status === 'answered').length,
       },
     ),
@@ -300,22 +299,42 @@ export default function AchievementsView() {
   return (
     <div className="achievements-view">
       <div className="achievements-header">
-        <h2>🏆 Achievements</h2>
-        <p className="achievements-subtitle">
-          {totalCount === 0
-            ? 'No achievements yet — tag a note as an achievement when you write it'
-            : `${totalCount} achievement${totalCount > 1 ? 's' : ''} across ${byCategory.size} categor${byCategory.size > 1 ? 'ies' : 'y'}`}
-        </p>
+        <div className="achievements-head-main">
+          <span className="view-hero-icon"><Icon name="achievements" size={24} /></span>
+          <div>
+            <h2>Achievements</h2>
+            <p className="achievements-subtitle">
+              {totalCount === 0
+                ? 'No achievements yet — tag a note as an achievement when you write it'
+                : `${totalCount} achievement${totalCount > 1 ? 's' : ''} across ${byCategory.size} categor${byCategory.size > 1 ? 'ies' : 'y'}`}
+            </p>
+          </div>
+        </div>
+        <div className="achievements-hero-stats">
+          <span className="ach-stat">
+            <Icon name="medal" size={14} /> <strong>{progress.level}</strong> · {progress.rankName}
+          </span>
+          <span className="ach-stat">
+            <Icon name="trophy" size={14} /> <strong>{earnedMedals}/{medals.length}</strong> médailles
+          </span>
+          <span className="ach-stat">
+            <Icon name="bolt" size={14} /> <strong>{xpBreakdown.total}</strong> XP
+          </span>
+          {totalCount > 0 && (
+            <span className="ach-stat">
+              <Icon name="layers" size={14} /> <strong>{totalCount}</strong> victoire{totalCount > 1 ? 's' : ''}
+            </span>
+          )}
+        </div>
         <p className="achievements-subtitle-meta">
-          <em>Wins</em> · your specific events & milestones, tagged on notes. Your enduring
-          abilities (skills & capacities levelled through habits) live in the <strong>Skills</strong> tab.
+          <em>Wins</em> · tes événements et jalons marquants, tagués dans les notes.
         </p>
       </div>
 
       {/* ============ Boss de la semaine — le combat gamifié ============ */}
       <details className="ach-fold" open>
         <summary>
-          ⚔️ Boss de la semaine
+          <span className="ach-summary-title"><Icon name="sword" size={16} /> Boss de la semaine</span>
           <span className="ach-count">
             {boss.slain
               ? `tué ! +${boss.killStreak > 0 ? ` série ${boss.killStreak + 1}` : ' victoire'}`
@@ -334,17 +353,17 @@ export default function AchievementsView() {
             />
           </div>
           <div className="boss-meta">
-            <span>🗡️ {boss.damage} dégâts</span>
-            <span>❤️ {boss.remaining} PV restants</span>
-            <span>⏳ {boss.daysLeft} jour{boss.daysLeft > 1 ? 's' : ''}</span>
+            <span><Icon name="sword" size={13} /> {boss.damage} dégâts</span>
+            <span><Icon name="heart" size={13} /> {boss.remaining} PV restants</span>
+            <span><Icon name="clock" size={13} /> {boss.daysLeft} jour{boss.daysLeft > 1 ? 's' : ''}</span>
             {combo > 0 && (
               <span className="boss-combo" title="Jours consécutifs avec au moins une coche — tes XP du jour sont multipliés">
-                🔥 Combo ×{comboMult} ({combo}j) · aujourd'hui {xpToday.base} XP → {xpToday.total} XP
+                <Icon name="flame" size={13} /> Combo ×{comboMult} ({combo}j) · aujourd'hui {xpToday.base} XP → {xpToday.total} XP
               </span>
             )}
             {shields > 0 && (
               <span className="boss-shields" title="Jours doux (validations partielles) sur 30 jours — survivre aux mauvais jours, c'est aussi gagner">
-                🛡️ Bouclier Résilience ×{shields}
+                <Icon name="shield" size={13} /> Bouclier Résilience ×{shields}
               </span>
             )}
           </div>
@@ -384,7 +403,7 @@ export default function AchievementsView() {
         <div className="ach-top-grid">
           <details className="ach-fold" open>
             <summary>
-              🌱 Évolution
+              <span className="ach-summary-title"><Icon name="trendUp" size={16} /> Évolution</span>
               <span className="ach-count">
                 aujourd'hui {evolution.today.score} pts{evolution.dayDelta ? ` · ${evolution.dayDelta.delta > 0 ? '+' : ''}${evolution.dayDelta.deltaPct}% vs hier` : ''}
               </span>
@@ -515,7 +534,7 @@ export default function AchievementsView() {
 
           <aside className="achievements-side">
             <div className="side-block">
-              <h4>🏅 Top records vivants</h4>
+              <h4><Icon name="medal" size={13} /> Top records vivants</h4>
               {topRecords.length === 0 && <p className="side-empty">Aucun record encore.</p>}
               {topRecords.map((h, i) => (
                 <div key={h.id} className="side-row">
@@ -528,7 +547,7 @@ export default function AchievementsView() {
 
             {worstGap && (
               <div className="side-block">
-                <h4>🕳️ Sécheresse survécue</h4>
+                <h4><Icon name="archive" size={13} /> Sécheresse survécue</h4>
                 <div className="side-row">
                   <span className="side-name">{worstGap.name}</span>
                   <span className="side-val">{worstGap.longestGap} j sans coche — et t'es revenu.</span>
@@ -537,7 +556,7 @@ export default function AchievementsView() {
             )}
 
             <div className="side-block">
-              <h4>🗂️ Victoires par catégorie</h4>
+              <h4><Icon name="folder" size={13} /> Victoires par catégorie</h4>
               {Array.from(byCategory.entries()).sort((a, b) => b[1].length - a[1].length).map(([cat, notes]) => (
                 <div key={cat} className="side-row side-bar-row">
                   <span className="side-name">{cat}</span>
@@ -548,7 +567,7 @@ export default function AchievementsView() {
             </div>
 
             <div className="side-block">
-              <h4>📊 Volume</h4>
+              <h4><Icon name="chart" size={13} /> Volume</h4>
               <div className="side-row"><span className="side-name">Check-ins {thisYear}</span><span className="side-val">{ciThisYear}</span></div>
               {ciLastYear > 0 && (
                 <div className="side-row">
@@ -590,10 +609,10 @@ export default function AchievementsView() {
 
         {/* Wins feed: don't forget what you've done */}
         <details className="ach-fold">
-          <summary>⚡ Victoires récentes <span className="ach-count">{wins.length}</span></summary>
+          <summary><span className="ach-summary-title"><Icon name="bolt" size={16} /> Victoires récentes</span> <span className="ach-count">{wins.length}</span></summary>
         <div className="gamification-wins">
           <div className="gamification-wins-head">
-            <h3>🎉 Vos victoires récentes</h3>
+            <h3><Icon name="sparkles" size={16} /> Vos victoires récentes</h3>
             <span className="gamification-wins-phrase">{dayPhrase.emoji} {dayPhrase.text}</span>
           </div>
           {wins.length > 0 && (
@@ -626,7 +645,7 @@ export default function AchievementsView() {
 
         {/* Relance of old wins: don't let your proven records fade silently */}
         <details className="ach-fold">
-          <summary>🔁 À revivre <span className="ach-count">{fadedWins.length}</span></summary>
+          <summary><span className="ach-summary-title"><Icon name="refresh" size={16} /> À revivre</span> <span className="ach-count">{fadedWins.length}</span></summary>
         {fadedWins.length > 0 && (
           <div className="gamification-relive">
             <span className="gamification-relive-hint">
@@ -648,7 +667,7 @@ export default function AchievementsView() {
                       <div className="relive-gap-mark" />
                     </div>
                     <span className="relive-objectif">
-                      {ratio >= 100 ? 'record battu 🏆' : `objectif : égaler ${w.bestStreak} j — il reste ${Math.max(0, w.bestStreak - w.currentStreak)} j`}
+                      {ratio >= 100 ? 'record battu' : `objectif : égaler ${w.bestStreak} j — il reste ${Math.max(0, w.bestStreak - w.currentStreak)} j`}
                     </span>
                   </div>
                   <div className="gamification-relive-actions">
@@ -658,7 +677,7 @@ export default function AchievementsView() {
                       onClick={() => handleReviveWin(w)}
                       title="Crée un challenge pour remonter ce record"
                     >
-                      🔥 Relancer ({w.revive.days} j)
+                      <Icon name="flame" size={14} /> Relancer ({w.revive.days} j)
                     </button>
                   </div>
                 </li>
@@ -671,15 +690,15 @@ export default function AchievementsView() {
 
         {/* Comparison vs last week */}
         <details className="ach-fold" open>
-          <summary>📈 Rythme hebdo</summary>
+          <summary><span className="ach-summary-title"><Icon name="chart" size={16} /> Rythme hebdo</span></summary>
         <div className="gamification-compare">
-          <h3 className="ach-hidden">📈 vs who you were last week</h3>
+          <h3 className="ach-hidden">vs who you were last week</h3>
           <div className="gamification-compare-stats">
             <div className="gamification-compare-stat">
               <span className="gamification-compare-value">{comparison.currentXp}</span>
               <span className="gamification-compare-label">XP this week</span>
             </div>
-            <div className="gamification-compare-arrow">{comparison.improved ? '📈' : '📉'}</div>
+            <div className="gamification-compare-arrow">{comparison.improved ? <Icon name="trendUp" size={22} /> : <Icon name="trendDown" size={22} />}</div>
             <div className="gamification-compare-stat">
               <span className={`gamification-compare-value ${comparison.improved ? 'up' : 'down'}`}>
                 {comparison.deltaPct > 0 ? '+' : ''}{comparison.deltaPct}%
@@ -699,10 +718,10 @@ export default function AchievementsView() {
 
         {/* Medals */}
         <details className="ach-fold" open>
-          <summary>🏅 Médailles <span className="ach-count">{earnedMedals}/{medals.length}</span></summary>
+          <summary><span className="ach-summary-title"><Icon name="medal" size={16} /> Médailles</span> <span className="ach-count">{earnedMedals}/{medals.length}</span></summary>
         <div className="gamification-medals">
           <div className="gamification-medals-head">
-            <h3>🎖️ Medals <span className="gamification-medals-count">{earnedMedals}/{medals.length}</span></h3>
+            <h3><Icon name="medal" size={16} /> Medals <span className="gamification-medals-count">{earnedMedals}/{medals.length}</span></h3>
             <div className="gamification-medals-filter">
               <button
                 className={`btn btn-sm ${medalFilter === 'all' ? 'btn-primary' : 'btn-ghost'}`}
@@ -753,7 +772,7 @@ export default function AchievementsView() {
 
         {/* Personas */}
         <details className="ach-fold">
-          <summary>🧭 Personas <span className="ach-count">{personaStats.length}</span></summary>
+          <summary><span className="ach-summary-title"><Icon name="compass" size={16} /> Personas</span> <span className="ach-count">{personaStats.length}</span></summary>
         <div className="gamification-personas">
           <h3 className="ach-hidden">Who you're becoming</h3>
           <button
@@ -811,7 +830,7 @@ export default function AchievementsView() {
           <div className="gamification-personas-grid">
             {personaSuggestions.length > 0 && (
               <div className="gamification-persona-suggestions">
-                <h4>✨ Detected personas <span>— emerging from your habits, tap to accept</span></h4>
+                <h4><Icon name="sparkles" size={14} /> Detected personas <span>— emerging from your habits, tap to accept</span></h4>
                 {personaSuggestions.map((s) => (
                   <div className="gamification-persona-suggestion" key={s.name}>
                     <span className="gamification-persona-emoji">{s.emoji}</span>
@@ -876,7 +895,7 @@ export default function AchievementsView() {
                       <span className="gamification-persona-pct">{pp.pct}%</span>
                     </>
                   ) : (
-                    <span className="gamification-persona-reflective">🔭 persona d'auto-observation — vis à vis du journal</span>
+                    <span className="gamification-persona-reflective"><Icon name="search" size={13} /> persona d'auto-observation — vis à vis du journal</span>
                   )}
                 </div>
                 <div className="gamification-persona-habit-chips">
@@ -921,11 +940,11 @@ export default function AchievementsView() {
       {/* ============ AI summary ============ */}
       {(totalCount > 0 || localSummary.length > 0) && (
         <details className="ach-fold">
-          <summary>🤖 Résumé IA</summary>
+          <summary><span className="ach-summary-title"><Icon name="bot" size={16} /> Résumé IA</span></summary>
         <div className="achievements-ai section-card">
           {localSummary.length > 0 && (
             <div className="achievements-local">
-              <div className="achievements-ai-label">🎯 Your snapshot, right now</div>
+              <div className="achievements-ai-label"><Icon name="target" size={14} /> Your snapshot, right now</div>
               <ul className="achievements-local-list">
                 {localSummary.map((line) => <li key={line}>{line}</li>)}
               </ul>
@@ -937,17 +956,18 @@ export default function AchievementsView() {
               onClick={handleSummarize}
               disabled={summarizing}
             >
+              <Icon name="sparkles" size={14} />{' '}
               {summarizing
-                ? '✨ Writing your story…'
+                ? 'Writing your story…'
                 : deepCompare
-                  ? '✨ Deep before/after story of your last 30 days'
-                  : '✨ AI summary of your progress'}
+                  ? 'Deep before/after story of your last 30 days'
+                  : 'AI summary of your progress'}
             </button>
           )}
           {aiError && <p className="achievements-ai-error">{aiError}</p>}
           {aiSummary && (
             <div className="achievements-ai-card">
-              <div className="achievements-ai-label">✨ Your progress, in one paragraph</div>
+              <div className="achievements-ai-label"><Icon name="sparkles" size={14} /> Your progress, in one paragraph</div>
               <p className="achievements-ai-text">{aiSummary}</p>
               <button className="btn btn-sm btn-ghost" onClick={() => setAiSummary(null)}>Hide</button>
             </div>
@@ -967,7 +987,7 @@ export default function AchievementsView() {
       {/* ============ Auto achievements (derived from data, never stored) ============ */}
       {autoAchievements.length > 0 && (
         <div className="achievements-auto">
-          <h3>⚡ Succès automatiques — dérivés de tes données</h3>
+          <h3><Icon name="bolt" size={16} /> Succès automatiques — dérivés de tes données</h3>
           <div className="achievements-auto-list">
             {autoAchievements.map((a) => (
               <div className="achievement-auto-item" key={a.id}>
@@ -1025,8 +1045,7 @@ export default function AchievementsView() {
 
       {totalCount > 0 && (
         <p className="achievements-footer">
-          Achievements are <strong>wins</strong> — notes you tagged with a category. Remove a tag with the ✕ button to
-          unmark it. Skills & capacities (your enduring abilities) are tracked separately in the Skills tab.
+          Achievements are <strong>wins</strong> — notes you tagged with a category. Remove a tag with the ✕ button to unmark it.
         </p>
       )}
     </div>

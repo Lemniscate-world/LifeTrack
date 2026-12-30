@@ -17,13 +17,13 @@ import {
   checkStreak,
   buildEmotionalMemory,
   detectEmotionsFromText,
-  parseActionPlan,
   suggestCoping,
   tagCoping,
   biExpValue,
   biExpCrossingDays,
   perEmotionSeries,
   EMOTION_PRIOR_HALFLIFE_DAYS,
+  buildWeeklyReview,
 } from '../emotionForecast';
 
 function synthDecay(startIso: string, intensities: number[]) {
@@ -680,30 +680,69 @@ describe('suggestCoping / tagCoping', () => {
   });
 });
 
-describe('parseActionPlan', () => {
-  it('parses a valid plan and caps length', () => {
-    const p = parseActionPlan(JSON.stringify({
-      title: 'Trouver un hobby qui accroche vraiment cette fois',
-      steps: ['Lister 3 activités essayées ado', 'Tester la première 20 minutes samedi', 'Noter le ressenti 1-10 juste après'],
+describe('buildWeeklyReview', () => {
+  it('aggregates 7 days, counts notes/events and detects a downward trend', () => {
+    const checks = [
+      { date: '2026-03-09', intensity: 8 },
+      { date: '2026-03-10', intensity: 7, note: 'marche' },
+      { date: '2026-03-11', intensity: 6 },
+      { date: '2026-03-12', intensity: 5 },
+      { date: '2026-03-13', intensity: 4, note: 'ami' },
+      { date: '2026-03-14', intensity: 3 },
+      { date: '2026-03-15', intensity: 2 },
+    ];
+    const review = buildWeeklyReview([{ emotions: ['Honte'], checks }], '2026-03-15');
+    expect(review.startDate).toBe('2026-03-09');
+    expect(review.endDate).toBe('2026-03-15');
+    expect(review.days).toHaveLength(7);
+    expect(review.days.map((d) => d.avg)).toEqual([8, 7, 6, 5, 4, 3, 2]);
+    expect(review.checkCount).toBe(7);
+    expect(review.eventCount).toBe(1);
+    expect(review.notesCount).toBe(2);
+    expect(review.avgIntensity).toBe(5);
+    expect(review.direction).toBe('improving');
+    expect(review.summary).toContain("s'allège");
+  });
+
+  it('ignores checks outside the window and reports an unknown trend without data', () => {
+    const review = buildWeeklyReview(
+      [{ emotions: ['Colère'], checks: [{ date: '2026-02-01', intensity: 9 }] }],
+      '2026-03-15',
+    );
+    expect(review.checkCount).toBe(0);
+    expect(review.eventCount).toBe(0);
+    expect(review.avgIntensity).toBeNull();
+    expect(review.direction).toBe('unknown');
+    expect(review.days.every((d) => d.avg === null)).toBe(true);
+  });
+
+  it('flags a rising charge and finds the hardest emotion from per-emotion values', () => {
+    const review = buildWeeklyReview(
+      [
+        {
+          emotions: ['Colère', 'Honte'],
+          checks: [
+            { date: '2026-03-09', intensity: 3, intensities: { Colère: 2, Honte: 3 } },
+            { date: '2026-03-11', intensity: 4, intensities: { Colère: 3, Honte: 4 } },
+            { date: '2026-03-13', intensity: 7, intensities: { Colère: 5, Honte: 8 } },
+            { date: '2026-03-15', intensity: 8, intensities: { Colère: 6, Honte: 9 } },
+          ],
+        },
+      ],
+      '2026-03-15',
+    );
+    expect(review.direction).toBe('worsening');
+    expect(review.hardestEmotion?.emotion).toBe('Honte');
+    expect(review.hardestEmotion?.avg).toBeCloseTo(6, 5);
+  });
+
+  it('splits early vs late week around a stable plateau', () => {
+    const checks = Array.from({ length: 7 }, (_, i) => ({
+      date: `2026-03-${String(9 + i).padStart(2, '0')}`,
+      intensity: 5,
     }));
-    expect(p).not.toBeNull();
-    expect(p!.steps).toHaveLength(3);
-  });
-
-  it('accepts fenced JSON', () => {
-    const p = parseActionPlan('```json\n{"title": "Plan", "steps": ["a", "b"]}\n```');
-    expect(p).not.toBeNull();
-    expect(p!.title).toBe('Plan');
-  });
-
-  it('rejects garbage, empty titles and empty steps', () => {
-    expect(parseActionPlan('not json at all {{{')).toBeNull();
-    expect(parseActionPlan(JSON.stringify({ title: '', steps: ['a'] }))).toBeNull();
-    expect(parseActionPlan(JSON.stringify({ title: 'T', steps: [] }))).toBeNull();
-    expect(parseActionPlan(JSON.stringify({ title: 'T' }))).toBeNull();
-    // Non-string steps are dropped, not fatal.
-    const p = parseActionPlan(JSON.stringify({ title: 'T', steps: ['ok', 42, null, '  '] }));
-    expect(p).not.toBeNull();
-    expect(p!.steps).toEqual(['ok']);
+    const review = buildWeeklyReview([{ emotions: ['Tristesse'], checks }], '2026-03-15');
+    expect(review.direction).toBe('stable');
+    expect(review.summary).toContain('stable');
   });
 });

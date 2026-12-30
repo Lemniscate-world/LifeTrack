@@ -185,12 +185,10 @@ describe('computeMedals', () => {
     expect(medals.find((m) => m.id === 'lever-1')?.earned).toBe(true);
   });
   it('awards the new deep-analysis medals', () => {
-    // 1 negative pattern detected in a note → detective medal.
     const notes: Note[] = [{ id: 'n', habitId: '', content: 'Tout est foutu, je suis totalement ruine', createdAt: '2026-01-02T10:00:00Z' }];
     const moods: Record<string, string> = { '2026-02-10': 'calm' };
     const levers = [{ id: 'l', content: 'Marche', effect: '+ énergie', createdAt: '2026-01-01' }];
     const medals = computeMedals([], [], notes, [], 0, 1, { moods, levers });
-    expect(medals.find((m) => m.id === 'pattern-1')?.earned).toBe(true);
     expect(medals.find((m) => m.id === 'lever-effect')?.earned).toBe(true);
     // Not earned yet: surf nowriteable needs 10 urges at ≥50%.
     expect(medals.find((m) => m.id === 'surf-balance')?.earned).toBe(false);
@@ -362,11 +360,10 @@ describe('combo & resilience (fun layer)', () => {
     expect(byId.get('boss-slay')!.earned).toBe(false); // no history → boss alive
   });
 });
-// --- v0.6.3: life-intelligence medals (projects / experiments / knowledge) ---
+// --- v0.6.3: life-intelligence medals (projects / experiments) ---
 
 import { computeMedals as cm } from '../gamification';
-import { countAdoptedProtocols } from '../preferences';
-import type { Experiment, Project, Protocol } from '../types';
+import type { Experiment, Project } from '../types';
 
 const proj = (id: string, status: Project['status'], tasks: { done: boolean }[] = [], deadline?: string): Project =>
   ({
@@ -382,10 +379,7 @@ const proj = (id: string, status: Project['status'], tasks: { done: boolean }[] 
 const exp = (id: string, status: Experiment['status'], conclusion = ''): Experiment =>
   ({ id, title: id, hypothesis: '', startDate: '2026-01-01', endDate: '', linkedHabits: [], linkedMetrics: [], status, conclusion, createdAt: '2026-01-01' }) as Experiment;
 
-const proto = (id: string, suggestions: string[]): Protocol =>
-  ({ id, title: id, source: 'test', claim: '', evidenceLevel: 'B', domain: 'sleep', protocol: '', keywords: [], habitSuggestions: suggestions }) as Protocol;
-
-describe('life-intelligence medals (projects / N=1 / savoir)', () => {
+describe('life-intelligence medals (projects / N=1)', () => {
   const base = { urges: [], moods: {}, now: new Date(2026, 0, 15) };
 
   it('earns project medals only for done projects and counts tasks', () => {
@@ -423,19 +417,9 @@ describe('life-intelligence medals (projects / N=1 / savoir)', () => {
     expect(byId.get('exp-running')?.earned).toBe(true);
   });
 
-  it('earns knowledge medals from adopted protocols', () => {
-    const habits = [{ id: 'h1', name: 'Cold Shower', archived: false }];
-    const protocols = [proto('p1', ['cold shower']), proto('p2', ['meditation'])];
-    const medals = cm([], [], [], [], 0, 1, { ...base, protocolsAdopted: countAdoptedProtocols(protocols, habits as Habit[]) });
-    const byId = new Map(medals.map((m) => [m.id, m]));
-    expect(byId.get('knowledge-1')?.earned).toBe(true);
-    expect(byId.get('knowledge-5')?.earned).toBe(false);
-  });
-
-  it('is a no-op when the context has no projects/experiments/protocols', () => {
+  it('is a no-op when the context has no projects/experiments', () => {
     const medals = cm([], [], [], [], 0, 1, base);
     expect(medals.find((m) => m.id === 'project-1')?.earned).toBe(false);
     expect(medals.find((m) => m.id === 'exp-1')?.earned).toBe(false);
-    expect(medals.find((m) => m.id === 'knowledge-1')?.earned).toBe(false);
   });
 });

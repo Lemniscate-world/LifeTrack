@@ -479,10 +479,8 @@ export interface JournalEntry {
   createdAt: string;          // ISO timestamp
   /** Optional id of the thread this entry belongs to (see JournalThread). */
   threadId?: string;
-  /** Optional projects this entry is linked to (Savoir cross-linking). */
+  /** Optional projects this entry is linked to. */
   projectIds?: string[];
-  /** Optional protocols this entry is linked to (Knowledge base). */
-  protocolIds?: string[];
   /** Optional habits this entry references (for AI + interactivity). */
   habitIds?: string[];
   /** True when the response was generated locally (no AI provider available). */
@@ -494,26 +492,10 @@ export interface JournalThread {
   id: string;
   /** The question that opened the thread (the first prompt used). */
   question: string;
-  /** Optional pattern id when the thread came from a pattern-track question. */
-  patternId?: string;
-  /** Optional pattern track step when started from a track question. */
-  step?: number;
   /** Optional emoji/kind marker (e.g. the source prompt emoji). */
   emoji?: string;
   createdAt: string;
   updatedAt: string;
-}
-
-/** Progressive healing state of a single psychoanalysis pattern (persisted). */
-export interface PatternTrack {
-  patternId: string;
-  /** Station of healing, 0..MAX_STEP (see patternProgress.STEPS). */
-  step: number;
-  /** Total number of distinct days re-written about. */
-  seenCount: number;
-  /** Local day (YYYY-MM-DD) it was last written about. */
-  lastSeen: string;
-  createdAt: string;
 }
 
 // --- Reflections (v0.5.2) ---
@@ -524,7 +506,6 @@ export type ReflectionKind =
   | 'stale-win'         // a past victory is fading
   | 'recurring-leak'    // a habit keeps being missed repeatedly
   | 'neglect'           // a habit is quietly ignored
-  | 'pattern-progress'  // a psycho pattern is improving → keep going
   | 'repetition'        // the same temptation keeps repeating
   | 'recovery'          // a stack/dependency dropped and never resumed
   | 'momentum'          // several things moving → find the keystone
@@ -553,17 +534,6 @@ export interface ReflectionEntry extends DetectedReflection {
   timesAsked?: number;
   /** ISO timestamp of the last time this question was surfaced. */
   lastAskedAt?: string;
-}
-
-/** One persisted exchange in the psychoanalysis chat (v0.6.4). */
-export interface PsychoMessage {
-  role: 'user' | 'assistant';
-  content: string;
-  /** Which theoretical frame answered (e.g. 'cognitive', 'jungian'). */
-  frame: string;
-  /** Optional pattern id the exchange is working on. */
-  patternId?: string;
-  createdAt: string;
 }
 
 // --- Challenges (v0.5.0) ---
@@ -614,45 +584,6 @@ export interface Lever {
   createdAt: string;
 }
 
-// --- Supplements (v0.6.3) ---
-// A Supplement is a substance taken on specific days (magnesium, vitamin D,
-// caffeine…), distinct from a Habit: it has a DOSE and no monthly goal or
-// streak — a "take" is not a performance. Intake is logged per day, and the
-// module computes the observed effect on the daily scales (energy, mood,
-// concentration): days WITH the supplement vs days WITHOUT it (Welch test).
-export interface Supplement {
-  id: string;
-  name: string;           // "Magnésium B2"
-  dose?: string;          // free text: "400 mg", "2 cuillères"…
-  notes?: string;
-  /**
-   * Declared composition (multivitamins, greens powders…). Informational AND
-   * analytical: the engine aggregates a component's intake days across every
-   * product that contains it, so "magnesium" is measured from the union of the
-   * multivitamin's days and any isolated magnesium product's days. While all
-   * sources are taken together the components stay perfectly confounded — the
-   * engine reports that honestly instead of inventing an attribution.
-   */
-  components?: SupplementComponent[];
-  createdAt: string;      // ISO — start of the observation window
-  archived: boolean;
-}
-
-/** One declared component of a composed product (multivitamin…). */
-export interface SupplementComponent {
-  name: string;           // "Magnésium" — matched case/accent-insensitively across products
-  dose?: string;          // free text: "200 mg"
-}
-
-/** One intake record: the supplement was taken on `date` (at least once). */
-export interface SupplementLog {
-  id: string;
-  supplementId: string;
-  date: string;           // YYYY-MM-DD
-  note?: string;
-  createdAt: string;
-}
-
 // --- Projects (v0.6.0) ---
 // A Project is a structured container of work attached to habits. Linking a
 // habit (e.g. "coding") to one or many projects turns a generic click count
@@ -678,55 +609,6 @@ export interface Project {
   createdAt: string;
 }
 
-// --- Knowledge base & automated ingestion (v0.6.0) ---
-// The knowledge library: curated behavioral / biohacking / research protocols
-// (Huberman Lab, Modern Wisdom / Chris Williamson, PubMed…). Evidence levels
-// are honest (RULE 81): an anecdote must never be presented as a fact.
-export type EvidenceLevel = 'A' | 'B' | 'C';   // A=causal/peer-reviewed, B=protocol/expert, C=correlational/anecdote
-export type ProtocolDomain =
-  | 'sleep' | 'focus' | 'energy' | 'mood' | 'training'
-  | 'nutrition' | 'stress' | 'social' | 'cognitive';
-
-export interface Protocol {
-  id: string;
-  title: string;
-  source: string;          // "Huberman Lab #42" | "Modern Wisdom #710" | "DOI 10.…"
-  host?: string;           // 'Huberman' | 'Chris Williamson' | 'PubMed' | …
-  claim: string;           // the actionable claim, in one sentence
-  evidenceLevel: EvidenceLevel;
-  mechanism?: string;      // dopamine, circadian, microbiota…
-  domain: ProtocolDomain;
-  protocol: string;        // exact dosage: "3×11 min de froid / semaine"
-  metric?: string;         // what to measure: "énergie matinale 1-10"
-  habitSuggestions?: string[]; // habit names to create
-  keywords: string[];      // used to match the user's notes/habits
-  citation?: string;       // verifiable reference
-  risky?: boolean;         // mark for caution in UI
-}
-
-/** Raw material deposited by the user for automated ingestion. */
-export interface IngestedSource {
-  id: string;
-  title: string;
-  rawText: string;
-  createdAt: string;
-  ingested: boolean;
-}
-
-// --- Automated feeds (v0.6.1) ---
-// Permanent, self-running ingestion: RSS/Atom feeds are fetched periodically,
-// new items are extracted into structured protocols and merged into the local
-// library — no pasting, no manual step, ever.
-export interface FeedConfig {
-  id: string;
-  url: string;
-  title: string;              // display label
-  enabled: boolean;
-  createdAt: string;
-  lastFetchAt?: string;       // ISO timestamp of the last successful fetch
-  lastGuids: string[];        // dedupe: guids already seen (capped)
-}
-
 export interface AppData {
   habits: Habit[];
   checkIns: CheckIn[];
@@ -743,8 +625,6 @@ export interface AppData {
   concentrations?: Record<string, number>; // date YYYY-MM-DD -> focus/concentration 0-100 %
   depressions?: Record<string, number>; // date YYYY-MM-DD -> depression 0-100 % (high = bad)
   experiments: Experiment[];
-  supplements?: Supplement[];
-  supplementLogs?: SupplementLog[];
   urges: UrgeEntry[];
   customUrgeTypes: CustomUrgeType[];
   journalEntries: JournalEntry[];
@@ -752,18 +632,9 @@ export interface AppData {
   challenges: Challenge[];
   personas: Persona[];
   levers: Lever[];
-  patternTracks?: PatternTrack[];
   reflections?: ReflectionEntry[];
-  /** v0.6.4: persisted psychoanalysis chat — survives navigation (was volatile). */
-  psychoHistory?: PsychoMessage[];
   dismissedRecs?: string[];      // recommendation keys the user set aside
   projects?: Project[];
-  protocols?: Protocol[];
-  ingestedSources?: IngestedSource[];
-  feeds?: FeedConfig[];
-  /** v0.6.5: imported Obsidian vault notes (free-form markdown) used for
-   * qualitative themes and habit-context insights. */
-  obsidianNotes?: ObsidianNote[];
   /** v0.7.0: dated missions — a goal bound to a window (fixed date or
    * astrological whole-sign transit) and tied to the user's habits. */
   missions?: Mission[];
@@ -774,21 +645,6 @@ export interface AppData {
   emotionalEvents?: EmotionalEvent[];
   emotionalChecks?: EmotionalCheck[];
   preferences: UserPreferences;
-}
-
-/** One imported Obsidian note — raw markdown, kept as-is (free-form). */
-export interface ObsidianNote {
-  id: string;
-  /** File name in the vault, e.g. "2026-08-14.md". */
-  fileName: string;
-  /** Raw markdown content. */
-  content: string;
-  /** ISO timestamp of the import. */
-  importedAt: string;
-  /** Vault file mtime (epoch ms string) at last sync — enables incremental sync. */
-  vaultModifiedAt?: string;
-  /** True when the file no longer exists in the vault (mirror mode, never deleted). */
-  vaultMissing?: boolean;
 }
 
 export const EMOTIONS_LIST = [
@@ -806,28 +662,9 @@ export interface EmotionalEvent {
   createdAt: string;
   notes?: string;
   archived?: boolean;
-  /** Action plans generated from notes (e.g. "trouver un hobby" → steps). */
-  plans?: EmotionalActionPlan[];
   /** Closure ritual ("qu'est-ce que ça m'a appris ?") written when archiving.
    * Meaning-making at closure predicts faster resolution (Pennebaker). */
   closureNote?: string;
-}
-
-export interface EmotionalPlanStep {
-  id: string;
-  label: string;
-  done: boolean;
-}
-
-export interface EmotionalActionPlan {
-  id: string;
-  title: string;
-  /** The note text this plan was generated from (traceability). */
-  sourceNote?: string;
-  steps: EmotionalPlanStep[];
-  createdAt: string;
-  /** Emotions this plan targets (per-emotion focus). Undefined/empty = global. */
-  emotions?: string[];
 }
 
 export interface EmotionalCheck {
@@ -912,7 +749,7 @@ export interface UserPreferences {
   theme: string; // CSS class or '' (default)
   // v0.4.0: AI provider selection. `auto` = cloud when an API key is set and
   // reachable, local Ollama otherwise.
-  aiProvider?: 'auto' | 'openrouter' | 'deepseek' | 'ollama';
+  aiProvider?: 'auto' | 'opencode' | 'openrouter' | 'deepseek' | 'ollama';
   aiModel?: string; // e.g. 'openai/gpt-4o-mini' on OpenRouter, '' = default
   aiApiKey?: string; // cloud API key (stored locally, never sent to any server except the chosen provider)
   // v0.5.2: daily "remember the past" system reminder.
@@ -922,26 +759,12 @@ export interface UserPreferences {
   // Emotional check-in nudge: remind at 21:00 when an active event lacks today's check.
   emotionalCheckReminder?: boolean; // default true
   lastEmotionalReminderDate?: string; // YYYY-MM-DD when it was last shown
-  // v0.6.0: knowledge pipeline preferences.
-  knowledgeAutoSuggest?: boolean;  // auto-surface protocols matched to your data
-  stickyMax?: number;              // max protocols pushed at once (anti-overwhelm, default 3)
-  ingestAiEnabled?: boolean;       // allow the local AI to structure ingested sources
-  knowledgeAutoAdopt?: boolean;    // opt-in: auto-adopt suggested protocols (create their habits) — default OFF
-  // v0.6.1: permanent automated ingestion.
-  autoIngestEnabled?: boolean;     // default true — feeds refresh by themselves
-  autoIngestIntervalHours?: number; // default 6
-  autostartEnabled?: boolean;      // launch LifeTrack at Windows logon
   // v0.6.2: zero-touch mission engine.
   missionAutoEnabled?: boolean;    // default true — auto-create missions on weak-domain transits
   // v0.7.0: audio feedback
   soundEnabled?: boolean;          // web audio chime feedback on check-in
   // v0.7.0: natal chart for whole-sign transit houses.
   birthDate?: string;              // YYYY-MM-DD
-  // v0.7.0: read-only Obsidian vault auto-sync.
-  obsidianVaultPath?: string;      // absolute vault path (read-only, never written)
-  obsidianAutoSync?: boolean;      // auto-detect + sync the vault at startup
-  obsidianExcludeFolders?: string; // comma-separated path prefixes to ignore (e.g. "Archive,Templates")
-  obsidianMirrorDeletions?: boolean; // flag notes removed from the vault (never deletes LifeTrack copies)
   birthTime?: string;              // "HH:MM" (local time of birth)
   birthLat?: number;               // decimal degrees, north positive
   birthLon?: number;               // decimal degrees, east positive

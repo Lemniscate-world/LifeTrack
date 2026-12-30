@@ -62,6 +62,14 @@ describe('emotional + routine persistence through sanitize', () => {
   });
 
   it('preserves EVERY AppData collection through sanitize (guard against future drops)', () => {
+    // Legacy event carrying action plans: the feature was removed from Émotions,
+    // so sanitize must purge `plans` instead of carrying dead data forward.
+    const legacyEvent = {
+      id: 'ev-1', title: 'E', situation: 's', emotions: ['Peur'], createdAt: '2026-09-04T00:00:00.000Z',
+      plans: [
+        { id: 'p-1', title: 'Plan', sourceNote: 'note', steps: [{ id: 's-1', label: 'step', done: true }], createdAt: '2026-09-04T00:00:00.000Z' },
+      ],
+    } as unknown as NonNullable<AppData['emotionalEvents']>[number];
     // Required<AppData> = compile error if AppData gains a key not listed here.
     const full: Required<AppData> = {
       habits: [{ id: 'h-1', name: 'H' } as AppData['habits'][number]],
@@ -86,27 +94,13 @@ describe('emotional + routine persistence through sanitize', () => {
       challenges: [],
       personas: [],
       levers: [],
-      supplements: [],
-      supplementLogs: [],
-      patternTracks: [],
       reflections: [],
-      psychoHistory: [],
       dismissedRecs: ['x'],
       projects: [],
-      protocols: [],
-      ingestedSources: [],
-      feeds: [],
-      obsidianNotes: [],
       missions: [],
       routines: [{ id: 'r-1', triggerId: 't-1', name: 'R', steps: [], createdAt: '2026-09-04T00:00:00.000Z' }],
       chaosBoosts: [{ id: 'b-1', dimensionId: 'selfesteem', label: 'Veste', relief: 15, createdAt: '2026-09-04T00:00:00.000Z' }],
-      emotionalEvents: [{
-        id: 'ev-1', title: 'E', situation: 's', emotions: ['Peur'], createdAt: '2026-09-04T00:00:00.000Z',
-        plans: [
-          { id: 'p-1', title: 'Plan', sourceNote: 'note', steps: [{ id: 's-1', label: 'step', done: true }], createdAt: '2026-09-04T00:00:00.000Z' },
-          { id: '', title: '', steps: 'nope' } as unknown as import('../types').EmotionalActionPlan,
-        ],
-      }],
+      emotionalEvents: [legacyEvent],
       emotionalChecks: [{ id: 'c-1', eventId: 'ev-1', date: '2026-09-04', intensity: 5 }],
       preferences: { darkMode: false, theme: '' },
     };
@@ -116,9 +110,8 @@ describe('emotional + routine persistence through sanitize', () => {
     // Every collection with content must survive (validated shape aside,
     // nothing may be silently dropped by the allowlist).
     expect((data.emotionalEvents ?? []).map((e) => e.id)).toEqual(['ev-1']);
-    const plans = (data.emotionalEvents ?? [])[0]!.plans ?? [];
-    expect(plans.map((p) => p.id)).toEqual(['p-1']);
-    expect(plans[0]!.steps).toEqual([{ id: 's-1', label: 'step', done: true }]);
+    // ...except the removed action plans, which are purged on load.
+    expect(((data.emotionalEvents ?? [])[0] as unknown as Record<string, unknown>).plans).toBeUndefined();
     expect((data.emotionalChecks ?? []).map((c) => c.id)).toEqual(['c-1']);
     expect((data.routines ?? []).map((r) => r.id)).toEqual(['r-1']);
     expect((data.chaosBoosts ?? []).map((b) => b.id)).toEqual(['b-1']);
@@ -165,7 +158,7 @@ describe('emotional + routine persistence through sanitize', () => {
     expect((data.emotionalChecks ?? []).map((c) => c.date)).toContain('2026-09-07');
   });
 
-  it('preserves per-emotion note tags and plan targets, drops garbage ones', () => {
+  it('preserves per-emotion note tags and purges legacy plan targets', () => {
     seedUpgradeBackup({
       habits: [],
       emotionalEvents: [
@@ -190,7 +183,8 @@ describe('emotional + routine persistence through sanitize', () => {
     const data = exportAllData();
     // Trimmed, deduped, non-strings and overlong dropped.
     expect((data.emotionalChecks ?? [])[0]!.noteEmotions).toEqual(['Honte', 'Colère']);
-    expect((data.emotionalEvents ?? [])[0]!.plans?.[0]!.emotions).toEqual(['Honte']);
+    // Legacy action plans are dropped entirely (feature removed from Émotions).
+    expect(((data.emotionalEvents ?? [])[0] as unknown as Record<string, unknown>).plans).toBeUndefined();
   });
 
   it('upsert stores and clears per-emotion note tags', () => {

@@ -17,10 +17,6 @@ import {
 } from '../store';
 import { MAX_SOS_STEPS } from '../types';
 
-interface Props {
-  onGoToUrges?: () => void;
-}
-
 /** Volatile checklist — state resets via `key` when the urge changes (no effect). */
 function SosChecklist({ steps }: { steps: string[] }) {
   const [checked, setChecked] = useState<Set<number>>(new Set());
@@ -48,7 +44,7 @@ function SosChecklist({ steps }: { steps: string[] }) {
   );
 }
 
-export default function UrgeQuickSos({ onGoToUrges }: Props) {
+export default function UrgeQuickSos() {
   const [tick, setTick] = useState(0);
   const [open, setOpen] = useState(false);
   const [pickedType, setPickedType] = useState<string | null>(null);
@@ -149,7 +145,6 @@ export default function UrgeQuickSos({ onGoToUrges }: Props) {
               </div>
               <div className="urge-quick-foot">
                 <span className="urge-quick-hint">Exemple : crée un type ☕ Coffee avec 3-4 micro-étapes.</span>
-                {onGoToUrges && <button className="btn btn-sm btn-ghost" onClick={onGoToUrges}>Gérer →</button>}
               </div>
             </>
           ) : (

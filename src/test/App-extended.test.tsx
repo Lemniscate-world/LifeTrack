@@ -24,12 +24,6 @@ describe('App view tabs', () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByText('Statistics'));
-    expect(screen.getByText('Statistics').className).toContain('active');
-
-    await user.click(screen.getByText('Stacks'));
-    expect(screen.getByText('Stacks').className).toContain('active');
-
     await user.click(screen.getByText('Chaos'));
     expect(screen.getByText('Chaos').className).toContain('active');
 
@@ -92,10 +86,11 @@ describe('App month navigation', () => {
     const user = userEvent.setup();
     render(<App />);
     const arrows = document.querySelectorAll('.month-arrow');
-    const initial = screen.getByText(/, 2026/).textContent;
+    // Year-agnostic: December rolls over to January of the next year.
+    const initial = document.querySelector('.month-label')!.textContent;
     // Navigate forward
     await user.click(arrows[1]);
-    const afterNext = screen.getByText(/, 2026/).textContent;
+    const afterNext = document.querySelector('.month-label')!.textContent;
     expect(afterNext).not.toBe(initial);
   });
 });

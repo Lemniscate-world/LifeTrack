@@ -1,6 +1,6 @@
 /**
- * Psychology features: implementation intentions (si-alors), self-compassion
- * breaks (Neff), and the closure ritual (meaning-making at archive).
+ * Psychology features: implementation intentions (si-alors) and the closure
+ * ritual (meaning-making at archive).
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
@@ -11,7 +11,6 @@ import {
   restoreUpgradeBackup,
   exportAllData,
 } from '../store';
-import { selfCompassionFor } from '../selfCompassion';
 import { buildTherapistReport } from '../emotionForecast';
 import { MAX_IF_THEN } from '../types';
 
@@ -76,35 +75,6 @@ describe('implementation intentions (si-alors)', () => {
     const data = exportAllData();
     expect(data.habits).toHaveLength(1);
     expect(data.habits[0].ifThen).toEqual([{ cue: 'vide', action: 'doux' }]);
-  });
-});
-
-describe('selfCompassionFor (Neff break)', () => {
-  it('returns null below 2 missed days', () => {
-    expect(selfCompassionFor('Gym', 0)).toBeNull();
-    expect(selfCompassionFor('Gym', 1)).toBeNull();
-  });
-
-  it('switches to dormant mode past the threshold (redefine, not pep-talk)', () => {
-    const b = selfCompassionFor('Podcast', 35)!;
-    expect(b.mode).toBe('dormant');
-    expect(b.title).toContain('dort');
-    expect(b.phrases.join(' ')).toMatch(/archiver|redéfinir/i);
-    expect(selfCompassionFor('Gym', 3)!.mode).toBe('lapse');
-    expect(selfCompassionFor('Gym', 14)!.mode).toBe('lapse');
-    expect(selfCompassionFor('Gym', 15)!.mode).toBe('dormant');
-  });
-
-  it('names the pain, normalizes, and invites a tiny doux step', () => {
-    const b = selfCompassionFor('Gym', 3)!;
-    expect(b.title).toContain('Gym');
-    expect(b.title).toContain('3 jours');
-    expect(b.phrases).toHaveLength(3);
-    const all = b.phrases.join(' ');
-    expect(all).toMatch(/pleine conscience|humanité|bienveillance/i);
-    expect(b.cta).toContain('Gym');
-    // Deterministic.
-    expect(selfCompassionFor('Gym', 3)).toEqual(b);
   });
 });
 
