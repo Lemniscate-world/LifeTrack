@@ -321,6 +321,20 @@ function sanitizeData(raw: unknown): AppData {
       else delete h.subHabits;
     }
     if (h.intent !== undefined && h.intent !== 'do' && h.intent !== 'avoid') return false;
+    if (h.successPredictors !== undefined) {
+      if (!Array.isArray(h.successPredictors)) {
+        delete h.successPredictors;
+      } else {
+        const cleaned = Array.from(new Set(
+          (h.successPredictors as unknown[])
+            .filter((id): id is string => typeof id === 'string')
+            .map((id) => id.trim())
+            .filter((id) => id.length > 0 && id !== h.id),
+        )).slice(0, 5);
+        if (cleaned.length > 0) h.successPredictors = cleaned;
+        else delete h.successPredictors;
+      }
+    }
     return true;
   }
   function isValidCheckIn(x: unknown): x is CheckIn {
@@ -2309,6 +2323,20 @@ export function updateHabit(id: string, updates: Partial<Habit>): void {
         ? cleaned.goalUnit
         : undefined;
     }
+    if ('successPredictors' in cleaned) {
+      if (Array.isArray(cleaned.successPredictors)) {
+        const raw = cleaned.successPredictors as unknown[];
+        const clean = Array.from(new Set(
+          raw
+            .filter((x): x is string => typeof x === 'string')
+            .map((x) => x.trim())
+            .filter((x) => x.length > 0 && x !== id),
+        )).slice(0, 5);
+        cleaned.successPredictors = clean.length > 0 ? clean : undefined;
+      } else {
+        delete cleaned.successPredictors;
+      }
+    }
     data.habits[idx] = { ...data.habits[idx], ...cleaned };
     notify();
   }
@@ -2355,6 +2383,12 @@ export function deleteSubHabit(habitId: string, subId: string): boolean {
   if (!habit.subHabits.some((s) => s.id === subId)) return false;
   const remaining = habit.subHabits.filter((s) => s.id !== subId);
   habit.subHabits = remaining.length > 0 ? remaining : undefined;
+  // Drop references to this sub-habit from success-predictor lists.
+  for (const h of data.habits) {
+    if (!h.successPredictors?.includes(subId)) continue;
+    const next = h.successPredictors.filter((id) => id !== subId);
+    h.successPredictors = next.length > 0 ? next : undefined;
+  }
   // Purge the deleted sub from every check-in, then recompute partial flags.
   for (const c of data.checkIns) {
     if (c.habitId !== habitId || !c.subIds?.includes(subId)) continue;
@@ -2497,6 +2531,14 @@ export function autoArchiveGhosts(asOf?: Date): { id: string; name: string }[] {
 export function deleteHabit(id: string): void {
   // Clear any habits that reference this one as their stack parent BEFORE removal.
   clearDanglingStackParentsInPlace(data.habits, id);
+  // Drop success-predictor references to this habit or its sub-habits.
+  const removed = data.habits.find((h) => h.id === id);
+  const removedIds = new Set<string>([id, ...(removed?.subHabits ?? []).map((s) => s.id)]);
+  for (const h of data.habits) {
+    if (!h.successPredictors?.some((pid) => removedIds.has(pid))) continue;
+    const next = h.successPredictors.filter((pid) => !removedIds.has(pid));
+    h.successPredictors = next.length > 0 ? next : undefined;
+  }
   data.habits = data.habits.filter((h) => h.id !== id);
   data.checkIns = data.checkIns.filter((c) => c.habitId !== id);
   data.notes = data.notes.filter((n) => n.habitId !== id);
@@ -3175,6 +3217,7 @@ interface ImportedHabit {
   ifThen?: IfThenPlan[];
   intent?: 'do' | 'avoid';
   goalUnit?: 'days' | 'executions';
+  successPredictors?: string[];
 }
 
 interface ImportedCheckIn {
@@ -3299,6 +3342,12 @@ function parseImportedHabit(raw: unknown): ImportedHabit | null {
     ifThen: cleanIfThenList(raw.ifThen),
     intent: raw.intent === 'do' || raw.intent === 'avoid' ? raw.intent : undefined,
     goalUnit: raw.goalUnit === 'days' || raw.goalUnit === 'executions' ? raw.goalUnit : undefined,
+    successPredictors: Array.isArray(raw.successPredictors)
+      ? (raw.successPredictors as unknown[])
+          .filter((id): id is string => typeof id === 'string')
+          .map((id) => id.trim())
+          .filter(Boolean)
+      : undefined,
   };
 }
 
@@ -3517,6 +3566,25 @@ export function mergeImportedData(raw: unknown): ImportMergeResult {
       console.warn('mergeImportedData: duplicate imported id', imported.id, '— first target wins for subsequent mappings');
     }
     result.habitsMapped++;
+  }
+
+  // Remap success-predictor references through idMap (predicted habit ids may
+  // change on import; sub-habit ids are preserved as-is).
+  for (const rawHabit of readArray(raw, 'habits')) {
+    const imported = parseImportedHabit(rawHabit);
+    if (!imported || !imported.successPredictors || imported.successPredictors.length === 0) continue;
+    const targetId = idMap.get(imported.id);
+    const target = targetId ? data.habits.find((h) => h.id === targetId) : undefined;
+    if (!target || (target.successPredictors && target.successPredictors.length > 0)) continue;
+    const mapped = Array.from(new Set(
+      imported.successPredictors
+        .map((id) => idMap.get(id) ?? id)
+        .filter((id) => id !== target.id),
+    )).slice(0, 5);
+    if (mapped.length > 0) {
+      target.successPredictors = mapped;
+      metadataChanged = true;
+    }
   }
 
   for (const rawCheckIn of readArray(raw, 'checkIns')) {

@@ -14,6 +14,7 @@
 
 import type { AppData, Habit, CheckIn, CapacityRating, Experiment, UrgeEntry } from './types';
 import { computeChaosReport, getAchievementCategories, MOODS } from './store';
+import { pinnedPredictorStats, suggestPredictors } from './predictors';
 import { computeCorrelations } from './correlations';
 import { computeHabitTrends, moodTrend, WEEKDAY_LABELS } from './timeseries';
 import { computeUrgeInsights } from './urgeInsights';
@@ -448,6 +449,26 @@ export function buildAiContext(data: AppData): string {
   });
 
   sections.push(`## HABITS (${habits.length} active)\n${habitLines.join('\n')}`);
+
+  const predictorLines: string[] = [];
+  for (const h of data.habits.filter((x) => !x.archived)) {
+    const pinned = pinnedPredictorStats(h, data.habits, data.checkIns ?? []);
+    const suggested = suggestPredictors(h, data.habits, data.checkIns ?? []);
+    if (pinned.length === 0 && suggested.length === 0) continue;
+    const parts: string[] = [];
+    const label = (u: { kind: string; label: string; habitName: string }) =>
+      u.kind === 'sub' ? `${u.habitName} › ${u.label}` : u.label;
+    for (const p of pinned) {
+      parts.push(`pinned ${label(p.unit)}${p.stat?.upliftPct !== null && p.stat?.upliftPct !== undefined ? ` (+${p.stat.upliftPct} pts, n=${p.stat.days})` : ''}`);
+    }
+    for (const s of suggested) {
+      parts.push(`detected ${label(s.unit)} (+${s.upliftPct} pts, n=${s.days})`);
+    }
+    predictorLines.push(`  ${h.name} ← ${parts.join('; ')}`);
+  }
+  if (predictorLines.length > 0) {
+    sections.push(`## SUCCESS PREDICTORS (same-day completion uplift, correlation not proof)\n${predictorLines.join('\n')}`);
+  }
 
   sections.push(`## HABIT NETWORK (nodes with routine slots + declared causes, stack/suggested edges)\n${summarizeNetwork(data)}`);
 

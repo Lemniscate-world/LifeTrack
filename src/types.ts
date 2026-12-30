@@ -23,6 +23,8 @@ export interface SubHabit {
 }
 /** Hard cap: sub-coches are micro-facets, not a second habit list. */
 export const MAX_SUB_HABITS = 6;
+/** Hard cap: success predictors are a few key levers, not a second graph. */
+export const MAX_SUCCESS_PREDICTORS = 5;
 /** Hard cap: causes are triggers, not essays — 5 max, one line each. */
 export const MAX_CAUSES = 5;
 /** Max length per cause — a cause must fit on a network node chip. */
@@ -39,6 +41,10 @@ export interface Habit {
   archived: boolean;
   order: number;
   category?: string; // optional grouping: 'health', 'work', 'personal', 'learning', 'finance'
+  // Success predictors: ids of habits or sub-habits whose completion on a day
+  // historically raises this habit's completion rate (e.g. GYM + "téléphone au
+  // bureau" predict No PMO success). See predictors.ts. Max 5.
+  successPredictors?: string[];
   // Sub-habits: 0-6 embedded facets (see SubHabit). Checked per day via
   // CheckIn.subIds; see toggleSubCheck() in store.ts.
   subHabits?: SubHabit[];

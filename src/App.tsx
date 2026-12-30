@@ -104,8 +104,11 @@ import { generateDeepInsights, type DeepInsight } from './deepInsights';
 import InsightsHubView from './InsightsHubView';
 import LogoMark from './components/Logo';
 import Icon from './components/Icon';
+import PredictorEditor from './components/PredictorEditor';
+import { resolvePredictorUnits, unitDoneToday } from './predictors';
 import { getDimensionAccent } from './chaosDimensions';
 import AiSuggestions from './components/AiSuggestions';
+import SuccessPredictorsPanel from './components/SuccessPredictorsPanel';
 
 // Detected at module load (window is always present in browser and Tauri).
 // In test environments this is false. Module-level constant is acceptable
@@ -208,6 +211,8 @@ const DEFAULT_CATEGORIES = [
   const [editChaosPerWeek, setEditChaosPerWeek] = useState(7);
   // Stack parent picker (which habit triggers this one)
   const [editingStackParentId, setEditingStackParentId] = useState<string | null>(null);
+  // Success-predictors editor (habits/sub-habits that raise this habit's success rate)
+  const [editingPredictorsHabitId, setEditingPredictorsHabitId] = useState<string | null>(null);
   // Intentions editor (why you do this habit)
   const [editingWhyHabitId, setEditingWhyHabitId] = useState<string | null>(null);
   const [editWhyText, setEditWhyText] = useState('');
@@ -2129,7 +2134,48 @@ const DEFAULT_CATEGORIES = [
                           >
                             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
                           </button>
+                          <button
+                            type="button"
+                            className={`habit-predictors-btn ${(habit.successPredictors?.length ?? 0) > 0 ? 'linked' : ''}`}
+                            onClick={() => setEditingPredictorsHabitId(editingPredictorsHabitId === habit.id ? null : habit.id)}
+                            title={(habit.successPredictors?.length ?? 0) > 0
+                              ? `${habit.successPredictors!.length} prédicteur${habit.successPredictors!.length > 1 ? 's' : ''} de réussite`
+                              : 'Prédicteurs de réussite — habitudes/sous-coches qui font monter le taux de réussite de celle-ci'}
+                          >
+                            <Icon name="target" size={12} />
+                          </button>
                         </div>
+                        {(habit.successPredictors?.length ?? 0) > 0 && (() => {
+                          const units = resolvePredictorUnits(habit.successPredictors, habits);
+                          if (units.length === 0) return null;
+                          return (
+                            <div className="habit-predictor-chips">
+                              <span className="habit-predictor-label"><Icon name="target" size={11} /> Prédicteurs</span>
+                              {units.map((u) => {
+                                const done = unitDoneToday(u, allCheckIns, today);
+                                return (
+                                  <span
+                                    key={u.id}
+                                    className={`predictor-chip${done ? ' is-done' : ''}`}
+                                    title={`${u.kind === 'sub' ? `Sous-coche de « ${u.habitName} »` : 'Habitude'} · ${done ? 'fait aujourd’hui' : 'pas encore fait aujourd’hui'}`}
+                                  >
+                                    <span className="predictor-dot" style={{ background: u.color }} aria-hidden="true" />
+                                    {u.kind === 'sub' ? `${u.habitName} › ${u.label}` : u.label}
+                                    {' '}{done ? '✓' : '○'}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          );
+                        })()}
+                        {editingPredictorsHabitId === habit.id && (
+                          <PredictorEditor
+                            target={habit}
+                            habits={habits}
+                            checkIns={allCheckIns}
+                            onClose={() => setEditingPredictorsHabitId(null)}
+                          />
+                        )}
                         {editingWhyHabitId === habit.id && (
                           <div className="habit-why-edit">
                             <div className="why-header">Pourquoi fais-tu « {habit.name} » ?</div>
@@ -3348,6 +3394,7 @@ function InsightsHubRoute({
         capacityRatings={snapshot.capacityRatings}
         onView={onView}
       />
+      {habits.length > 0 && <SuccessPredictorsPanel habits={habits} checkIns={checkIns} />}
       {habits.length > 0 && <AiSuggestions />}
     </>
   );
