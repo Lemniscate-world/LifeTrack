@@ -1,4 +1,4 @@
-import type { AppData, Habit, CheckIn, Note, ChaosDimension, ChaosTrigger, ChaosEventKind, ChaosBoost, ChaosEvent, ChaosLink, Mantra, MantraSettings, Skill, SkillLink, Capacity, CapacityRating, Experiment, UrgeEntry, CustomUrgeType, UserPreferences, AchievementCategory, JournalEntry, JournalThread, JournalPersonality, Challenge, Persona, Lever, ReflectionEntry, ReflectionKind, Project, Task, Mission, MissionWindow, Routine, EmotionalEvent, EmotionalCheck, SubHabit, IfThenPlan, WoopPlan, PrivateControlCheck } from './types';
+import type { AppData, Habit, CheckIn, Note, ChaosDimension, ChaosTrigger, ChaosEventKind, ChaosBoost, ChaosEvent, ChaosEventMemory, ChaosLink, Mantra, MantraSettings, Skill, SkillLink, Capacity, CapacityRating, Experiment, UrgeEntry, CustomUrgeType, UserPreferences, AchievementCategory, JournalEntry, JournalThread, JournalPersonality, Challenge, Persona, Lever, ReflectionEntry, ReflectionKind, Project, Task, Mission, MissionWindow, Routine, EmotionalEvent, EmotionalCheck, SubHabit, IfThenPlan, WoopPlan, PrivateControlCheck } from './types';
 import { CHAOS_EVENT_KINDS, CHAOS_BOOST_RELIEF_DAYS, MAX_WOOP_TEXT } from './types';
 import { computeChaosDecay, computeChaosEventStatus, type ChaosEventStatus } from './chaosEvents';
 import { MAX_SUB_HABITS, MAX_SUB_HABIT_LABEL, MAX_IF_THEN, MAX_IF_THEN_TEXT, isPartialCheckIn, cleanEmotionTags } from './types';
@@ -284,6 +284,7 @@ function sanitizeData(raw: unknown): AppData {
     routines: [],
     chaosBoosts: [],
     chaosEvents: [],
+    chaosEventMemory: [],
     privateChecks: [],
     emotionalEvents: [],
     emotionalChecks: [],
@@ -460,6 +461,11 @@ function sanitizeData(raw: unknown): AppData {
     ? obj.capacityRatings.filter(isValidCapacityRating)
     : [];
   const validRatings = storedRatings.filter((r) => validCapacityIds.has(r.capacityId));
+  const sanitizedChaosEvents = sanitizeChaosEvents((obj as Record<string, unknown>).chaosEvents);
+  const chaosEventMemory = sanitizeChaosEventMemory(
+    (obj as Record<string, unknown>).chaosEventMemory,
+    sanitizedChaosEvents,
+  );
 
   // Habits first so personas can drop references to habits that no longer exist.
   const habits = Array.isArray(obj.habits) ? obj.habits.filter(isValidHabit) : [];
@@ -532,7 +538,8 @@ function sanitizeData(raw: unknown): AppData {
     missions: sanitizeMissions(obj.missions),
     routines: sanitizeRoutines(obj.routines),
     chaosBoosts: sanitizeChaosBoosts(obj.chaosBoosts),
-    chaosEvents: sanitizeChaosEvents((obj as Record<string, unknown>).chaosEvents),
+    chaosEvents: sanitizedChaosEvents,
+    chaosEventMemory,
     privateChecks: sanitizePrivateChecks((obj as Record<string, unknown>).privateChecks),
     emotionalEvents: sanitizeEmotionalEvents(obj.emotionalEvents),
     emotionalChecks: sanitizeEmotionalChecks(obj.emotionalChecks),
@@ -598,6 +605,80 @@ function sanitizePrivateChecks(raw: unknown): PrivateControlCheck[] {
       createdAt: typeof c.createdAt === 'string' && c.createdAt ? c.createdAt : new Date().toISOString(),
     });
   }
+  return out;
+}
+
+/** Sanitize event memory + backfill from existing chaos events so old data
+ * (created before memory existed) becomes reusable immediately. */
+function sanitizeChaosEventMemory(raw: unknown, events: ChaosEvent[]): ChaosEventMemory[] {
+  const out: ChaosEventMemory[] = [];
+  const byKey = new Map<string, ChaosEventMemory>();
+  const norm = (s: string) => s.trim().toLocaleLowerCase();
+  if (Array.isArray(raw)) {
+    for (const x of raw) {
+      if (!x || typeof x !== 'object') continue;
+      const m = x as Record<string, unknown>;
+      if (typeof m.id !== 'string' || !m.id) continue;
+      if (typeof m.label !== 'string' || !m.label.trim()) continue;
+      if (typeof m.impact !== 'number' || !Number.isFinite(m.impact)) continue;
+      const key = norm(m.label);
+      if (byKey.has(key)) continue;
+      const impact = Math.max(1, Math.min(100, Math.round(m.impact)));
+      const uses = typeof m.uses === 'number' && Number.isFinite(m.uses) ? Math.max(1, Math.round(m.uses)) : 1;
+      const kind = typeof m.kind === 'string' && (CHAOS_EVENT_KINDS as string[]).includes(m.kind)
+        ? (m.kind as ChaosEventKind) : undefined;
+      const entry: ChaosEventMemory = {
+        id: m.id,
+        label: m.label.trim().slice(0, 120),
+        impact,
+        uses,
+        lastUsedAt: typeof m.lastUsedAt === 'string' && m.lastUsedAt ? m.lastUsedAt : new Date().toISOString(),
+        ...(typeof m.lastDimensionId === 'string' && m.lastDimensionId ? { lastDimensionId: m.lastDimensionId } : {}),
+        ...(kind ? { kind } : {}),
+      };
+      out.push(entry);
+      byKey.set(key, entry);
+    }
+  }
+  // Backfill from chaosEvents (latest event per label wins for impact; count uses).
+  const stats = new Map<string, { label: string; impact: number; kind?: ChaosEventKind; count: number; latest: string; dimensionId: string }>();
+  for (const e of events) {
+    const key = norm(e.label);
+    const prev = stats.get(key);
+    const at = e.createdAt || e.date;
+    if (!prev) {
+      stats.set(key, { label: e.label, impact: e.impact, kind: e.kind, count: 1, latest: at, dimensionId: e.dimensionId });
+    } else {
+      prev.count++;
+      if (at >= prev.latest) {
+        prev.impact = e.impact;
+        prev.kind = e.kind;
+        prev.latest = at;
+        prev.dimensionId = e.dimensionId;
+        prev.label = e.label;
+      }
+    }
+  }
+  for (const [key, st] of stats) {
+    const existing = byKey.get(key);
+    if (existing) {
+      if (existing.uses < st.count) existing.uses = st.count;
+      continue;
+    }
+    const slug = key.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
+    const entry: ChaosEventMemory = {
+      id: `mem-${slug || crypto.randomUUID()}`,
+      label: st.label,
+      impact: st.impact,
+      uses: st.count,
+      lastUsedAt: st.latest,
+      lastDimensionId: st.dimensionId,
+      ...(st.kind ? { kind: st.kind } : {}),
+    };
+    out.push(entry);
+    byKey.set(key, entry);
+  }
+  out.sort((a, b) => b.uses - a.uses || b.lastUsedAt.localeCompare(a.lastUsedAt));
   return out;
 }
 
@@ -871,6 +952,9 @@ function sanitizePreferences(raw: unknown): UserPreferences {
     lastAutoArchiveDay: typeof p.lastAutoArchiveDay === 'string' ? p.lastAutoArchiveDay : '',
     gridAutoOrder: typeof p.gridAutoOrder === 'boolean' ? p.gridAutoOrder : undefined,
     gridMinimal: typeof p.gridMinimal === 'boolean' ? p.gridMinimal : undefined,
+    hiddenChaosDimensionIds: Array.isArray(p.hiddenChaosDimensionIds)
+      ? Array.from(new Set((p.hiddenChaosDimensionIds as unknown[]).filter((x): x is string => typeof x === 'string' && x.length > 0)))
+      : [],
     urgeSosSteps: sanitizeUrgeSosSteps(p.urgeSosSteps),
   };
 }
@@ -1609,6 +1693,7 @@ function freshData(): AppData {
     levers: [],
     reflections: [],
     routines: [],
+    chaosEventMemory: [],
     privateChecks: [],
     emotionalEvents: [],
     emotionalChecks: [],
@@ -5054,6 +5139,58 @@ export function getChaosEvents(dimensionId?: string): ChaosEvent[] {
   return dimensionId ? all.filter((e) => e.dimensionId === dimensionId) : [...all];
 }
 
+function chaosEventMemoryList(): ChaosEventMemory[] {
+  if (!Array.isArray(data.chaosEventMemory)) data.chaosEventMemory = [];
+  return data.chaosEventMemory;
+}
+
+/** Reusable event memory, most-used first (then most recent). */
+export function getChaosEventMemory(): ChaosEventMemory[] {
+  return [...chaosEventMemoryList()].sort(
+    (a, b) => b.uses - a.uses || b.lastUsedAt.localeCompare(a.lastUsedAt),
+  );
+}
+
+export function deleteChaosEventMemory(id: string): boolean {
+  const list = chaosEventMemoryList();
+  const idx = list.findIndex((m) => m.id === id);
+  if (idx < 0) return false;
+  list.splice(idx, 1);
+  scheduleSave(data);
+  notify();
+  return true;
+}
+
+function rememberChaosEvent(
+  label: string,
+  impact: number,
+  dimensionId: string,
+  kind: ChaosEventKind | undefined,
+  at: string,
+): void {
+  const list = chaosEventMemoryList();
+  const key = label.toLocaleLowerCase();
+  const existing = list.find((m) => m.label.trim().toLocaleLowerCase() === key);
+  if (existing) {
+    existing.label = label;
+    existing.impact = impact;
+    existing.uses = Math.max(1, existing.uses || 1) + 1;
+    existing.lastUsedAt = at;
+    existing.lastDimensionId = dimensionId;
+    if (kind) existing.kind = kind;
+    return;
+  }
+  list.push({
+    id: crypto.randomUUID(),
+    label,
+    impact,
+    uses: 1,
+    lastUsedAt: at,
+    lastDimensionId: dimensionId,
+    ...(kind ? { kind } : {}),
+  });
+}
+
 export function addChaosEvent(
   dimensionId: string,
   label: string,
@@ -5068,16 +5205,19 @@ export function addChaosEvent(
   const r = typeof impact === 'number' && Number.isFinite(impact) ? Math.max(1, Math.min(100, Math.round(impact))) : 0;
   if (r <= 0) return null;
   const date = dateKey && isValidDateKey(dateKey) ? dateKey : toLocalDateKey(new Date());
+  const at = new Date().toISOString();
+  const safeKind = kind && (CHAOS_EVENT_KINDS as string[]).includes(kind) ? kind : undefined;
   const event: ChaosEvent = {
     id: crypto.randomUUID(),
     dimensionId,
     label: clean,
     impact: r,
     date,
-    createdAt: new Date().toISOString(),
-    ...(kind && (CHAOS_EVENT_KINDS as string[]).includes(kind) ? { kind } : {}),
+    createdAt: at,
+    ...(safeKind ? { kind: safeKind } : {}),
   };
   chaosEventList().push(event);
+  rememberChaosEvent(clean, r, dimensionId, safeKind, at);
   scheduleSave(data);
   notify();
   return event;
@@ -5176,7 +5316,9 @@ export function mergeChaosDimensions(stored: ChaosDimension[]): ChaosDimension[]
     (triggers ?? []).map((t) => (t && !t.kind ? { ...t, kind: normalizeChaosEventKind((t as { kind?: unknown }).kind) } : t));
   const merged = defaults.map((d) => {
     const prior = storedById.get(d.id);
-    return prior ? { ...d, triggers: withKind(prior.triggers) } : d;
+    if (!prior) return d;
+    const renamed = typeof prior.name === 'string' && prior.name.trim() ? prior.name.trim().slice(0, 60) : d.name;
+    return { ...d, name: renamed, triggers: withKind(prior.triggers) };
   });
   // Preserve custom dimensions (e.g. user-created startup variants)
   for (const [id, dim] of storedById) {
@@ -5256,7 +5398,94 @@ export function getChaosDimensions(): ChaosDimension[] {
     }
   }
   maybeResetDailyPrinciples();
-  return data.chaosDimensions;
+  const hidden = new Set(getPreferences().hiddenChaosDimensionIds ?? []);
+  if (hidden.size === 0) return data.chaosDimensions;
+  return data.chaosDimensions.filter((d) => !hidden.has(d.id));
+}
+
+export function isDefaultChaosDimension(id: string): boolean {
+  return DEFAULT_CHAOS.some((d) => d.id === id);
+}
+
+/** Default dimensions currently hidden by the user (restorable). */
+export function getHiddenChaosDimensions(): ChaosDimension[] {
+  getChaosDimensions(); // ensure defaults are materialized
+  const hidden = new Set(getPreferences().hiddenChaosDimensionIds ?? []);
+  return (data.chaosDimensions ?? []).filter((d) => hidden.has(d.id));
+}
+
+/** Add a custom dimension. Returns null when name is empty or already used. */
+export function addChaosDimension(name: string): ChaosDimension | null {
+  getChaosDimensions();
+  const clean = name.trim().replace(/\s+/g, ' ').slice(0, 60);
+  if (!clean) return null;
+  const norm = clean.toLocaleLowerCase();
+  if ((data.chaosDimensions ?? []).some((d) => d.name.trim().toLocaleLowerCase() === norm)) return null;
+  const dim: ChaosDimension = {
+    id: `custom-${crypto.randomUUID()}`,
+    name: clean,
+    triggers: [],
+  };
+  data.chaosDimensions = [...(data.chaosDimensions ?? []), dim];
+  notify();
+  return dim;
+}
+
+/** Rename any dimension (default or custom). Rejects empty/duplicate names. */
+export function renameChaosDimension(id: string, name: string): boolean {
+  getChaosDimensions();
+  const dim = data.chaosDimensions.find((d) => d.id === id);
+  if (!dim) return false;
+  const clean = name.trim().replace(/\s+/g, ' ').slice(0, 60);
+  if (!clean) return false;
+  const norm = clean.toLocaleLowerCase();
+  if (data.chaosDimensions.some((d) => d.id !== id && d.name.trim().toLocaleLowerCase() === norm)) return false;
+  if (dim.name === clean) return true;
+  dim.name = clean;
+  notify();
+  return true;
+}
+
+/** Remove a dimension: custom ones are deleted with their content; default
+ * ones are hidden (and can be restored later from the dimension manager). */
+export function removeChaosDimension(id: string): boolean {
+  getChaosDimensions();
+  const dim = data.chaosDimensions.find((d) => d.id === id);
+  if (!dim) return false;
+  if (isDefaultChaosDimension(id)) {
+    const hidden = new Set(getPreferences().hiddenChaosDimensionIds ?? []);
+    if (hidden.has(id)) return true;
+    hidden.add(id);
+    updatePreferences({ hiddenChaosDimensionIds: [...hidden] });
+    return true;
+  }
+  const triggerIds = new Set((dim.triggers ?? []).map((t) => t.id));
+  data.chaosDimensions = data.chaosDimensions.filter((d) => d.id !== id);
+  data.routines = (data.routines ?? []).filter((r) => !triggerIds.has(r.triggerId));
+  data.chaosBoosts = (data.chaosBoosts ?? []).filter((b) => b.dimensionId !== id);
+  data.chaosEvents = (data.chaosEvents ?? []).filter((e) => e.dimensionId !== id);
+  for (const h of data.habits) {
+    if (Array.isArray(h.chaosLinks)) {
+      const kept = h.chaosLinks.filter((l) => l.dimension !== id);
+      if (kept.length > 0) h.chaosLinks = kept;
+      else h.chaosLinks = undefined;
+    }
+    if (h.chaosDimension === id) {
+      h.chaosDimension = undefined;
+      h.chaosImpact = undefined;
+      h.chaosThresholdDays = undefined;
+    }
+  }
+  notify();
+  return true;
+}
+
+/** Show a previously hidden default dimension again. */
+export function restoreChaosDimension(id: string): boolean {
+  const current = getPreferences().hiddenChaosDimensionIds ?? [];
+  if (!current.includes(id)) return false;
+  updatePreferences({ hiddenChaosDimensionIds: current.filter((x) => x !== id) });
+  return true;
 }
 
 /**

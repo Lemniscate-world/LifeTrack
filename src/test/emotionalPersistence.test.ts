@@ -101,6 +101,7 @@ describe('emotional + routine persistence through sanitize', () => {
       routines: [{ id: 'r-1', triggerId: 't-1', name: 'R', steps: [], createdAt: '2026-09-04T00:00:00.000Z' }],
       chaosBoosts: [{ id: 'b-1', dimensionId: 'selfesteem', label: 'Veste', relief: 15, createdAt: '2026-09-04T00:00:00.000Z' }],
       chaosEvents: [{ id: 'ce-1', dimensionId: 'selfesteem', label: 'Rejet', impact: 40, date: '2026-09-04', createdAt: '2026-09-04T00:00:00.000Z' }],
+      chaosEventMemory: [],
       privateChecks: [{ id: 'pc-1', date: '2026-09-04', control: 3, priority: 2, conflict: 2, relapse: 2, distress: 2, functioning: 2, createdAt: '2026-09-04T00:00:00.000Z' }],
       emotionalEvents: [legacyEvent],
       emotionalChecks: [{ id: 'c-1', eventId: 'ev-1', date: '2026-09-04', intensity: 5 }],

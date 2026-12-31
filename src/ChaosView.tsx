@@ -7,6 +7,8 @@ import {
   getChaosDimensions,
 } from './store';
 import ChaosDimensionCard from './components/ChaosDimensionCard';
+import ChaosDimensionManager from './components/ChaosDimensionManager';
+import Icon from './components/Icon';
 
 function todayIso(): string {
   const d = new Date();
@@ -32,6 +34,7 @@ interface ChaosViewProps {
 export default function ChaosView({ onNavigate }: ChaosViewProps) {
   const [tick, setTick] = useState(0);
   const [showAllDims, setShowAllDims] = useState(false);
+  const [showDimManager, setShowDimManager] = useState(false);
   useEffect(() => {
     const unsub = subscribe(() => setTick((t) => t + 1));
     return unsub;
@@ -288,19 +291,36 @@ export default function ChaosView({ onNavigate }: ChaosViewProps) {
         <span className="chaos-toolbar-meta">
           {visibleEntries.length} dimension{visibleEntries.length > 1 ? 's' : ''} affichée{visibleEntries.length > 1 ? 's' : ''} sur {dimensions.length}
         </span>
-        {inactiveDimCount > 0 && (
+        <div className="chaos-toolbar-actions">
           <button
             type="button"
-            className={`chaos-empty-toggle${showAllDims ? ' active' : ''}`}
-            aria-pressed={showAllDims}
-            onClick={() => setShowAllDims((v) => !v)}
+            className={`chaos-dim-manage-btn${showDimManager ? ' active' : ''}`}
+            aria-expanded={showDimManager}
+            onClick={() => setShowDimManager((v) => !v)}
           >
-            {showAllDims
-              ? 'Masquer les dimensions sans pression'
-              : `Afficher les dimensions sans pression (${inactiveDimCount})`}
+            <Icon name="settings" size={13} /> Gérer les dimensions
           </button>
-        )}
+          {inactiveDimCount > 0 && (
+            <button
+              type="button"
+              className={`chaos-empty-toggle${showAllDims ? ' active' : ''}`}
+              aria-pressed={showAllDims}
+              onClick={() => setShowAllDims((v) => !v)}
+            >
+              {showAllDims
+                ? 'Masquer les dimensions sans pression'
+                : `Afficher les dimensions sans pression (${inactiveDimCount})`}
+            </button>
+          )}
+        </div>
       </div>
+
+      {showDimManager && (
+        <ChaosDimensionManager
+          dimensions={rawDimensions}
+          onClose={() => setShowDimManager(false)}
+        />
+      )}
 
       {visibleEntries.length > 0 && (
         <div className="chaos-grid">

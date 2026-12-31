@@ -7,6 +7,7 @@ import {
   addChaosEvent,
   deleteChaosBoost,
   deleteChaosEvent,
+  getChaosEventMemory,
   getCheckIn,
   toggleChaosBoost,
   toggleCheckIn,
@@ -40,6 +41,7 @@ export default function ChaosDimensionCard({
   const [eventImpact, setEventImpact] = useState(40);
 
   const accent = getDimensionAccent(dim.id);
+  const eventMemory = getChaosEventMemory();
   const triggers = rawDim?.triggers ?? [];
   const triggeredCount = dim.habits.filter((h) => h.triggered).length;
   const violatedPrinciples = dim.principles.length;
@@ -275,6 +277,27 @@ export default function ChaosDimensionCard({
               }
             }}
           >
+            {eventMemory.length > 0 && (
+              <div className="chaos-event-memory">
+                <span className="chaos-event-memory-label">Mémoire — cliquer pour réutiliser</span>
+                <div className="chaos-event-memory-list">
+                  {eventMemory.slice(0, 10).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      className={`chaos-event-memory-chip${eventLabel === m.label && eventImpact === m.impact ? ' active' : ''}`}
+                      onClick={() => {
+                        setEventLabel(m.label);
+                        setEventImpact(m.impact);
+                      }}
+                      title={`Utilisé ${m.uses} fois · dernier impact ${m.impact}%`}
+                    >
+                      {m.label} <span>+{m.impact}%</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <input
               type="text"
               placeholder="Événement (ex. Rejet amoureux)"

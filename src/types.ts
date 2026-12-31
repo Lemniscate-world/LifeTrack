@@ -260,6 +260,18 @@ export interface ChaosBoost {
 /** How long a completed boost relieves its dimension (flat, then fades). */
 export const CHAOS_BOOST_RELIEF_DAYS = 7;
 
+/** Persistent memory of transient chaos events, so a shock (e.g. "Rejet
+ * amoureux") can be reused later without retyping its label/impact. */
+export interface ChaosEventMemory {
+  id: string;
+  label: string;
+  impact: number; // last used initial impact (1-100)
+  kind?: ChaosEventKind;
+  uses: number;
+  lastUsedAt: string; // ISO timestamp
+  lastDimensionId?: string;
+}
+
 /** A one-off external shock (e.g. "Rejet amoureux") that heats a dimension
  * then fades exponentially. The half-life is learned from emotional check-ins. */
 export interface ChaosEvent {
@@ -705,6 +717,8 @@ export interface AppData {
   chaosBoosts?: ChaosBoost[];
   /** Transient one-off shocks whose pressure decays over time. */
   chaosEvents?: ChaosEvent[];
+  /** Reusable memory of transient events (label, impact, uses). */
+  chaosEventMemory?: ChaosEventMemory[];
   /** Optional private control check-in (PPCS-inspired, non-diagnostic). */
   privateChecks?: PrivateControlCheck[];
   // --- Emotional Processing (type of journaling) ---
@@ -854,6 +868,8 @@ export interface UserPreferences {
   depressionProtocolSeeded?: boolean; // "Protocole jour dépression" routine
   // Principles day-state: last YYYY-MM-DD the active flags were reset.
   lastPrincipleResetDay?: string;
+  // Default chaos dimensions hidden by the user (they stay restorable).
+  hiddenChaosDimensionIds?: string[];
   // Principles reminders (Windows toasts): morning shield recap + evening
   // repair nudge. Undefined = on. Times reuse the mantra notification times.
   principleMorningReminder?: boolean; // default true
