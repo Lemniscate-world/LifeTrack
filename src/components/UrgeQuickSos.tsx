@@ -3,6 +3,11 @@
 // The checklist is EPHEMERAL (local state only): checking SOS steps never
 // creates habits, never touches checkIns, stats or streaks — it just helps
 // ride the wave (e.g. Coffee urge → verre d'eau, respirer, attendre 10 min).
+//
+// Research-backed additions:
+//  - EMA trigger chips + affect labeling (Shiffman 2008; Lieberman 2007)
+//  - Imaginal retraining script (Baumeister et al. 2024)
+//  - ACT values / committed action prompt (Crosby & Twohig 2016)
 import { useEffect, useState } from 'react';
 import {
   subscribe,
@@ -11,11 +16,21 @@ import {
   getSosSteps,
   setSosSteps,
   addUrgeEntry,
+  updateUrgeEntry,
   surfUrge,
   giveInUrge,
   formatUrgeElapsed,
 } from '../store';
 import { MAX_SOS_STEPS } from '../types';
+
+const SOS_TRIGGERS = ['Ennui', 'Stress', 'Solitude', 'Écran', 'Fatigue', 'Émotion difficile'];
+const SOS_EMOTIONS = ['Peur', 'Honte', 'Colère', 'Tristesse', 'Solitude', 'Ennui', 'Vide'];
+const IMAGINAL_STEPS = [
+  'Ferme les yeux. Laisse venir le déclencheur habituel (image, lieu, heure).',
+  'Visualise-toi en train de faire l’action alternative que tu as choisie (te lever, boire un verre d’eau, sortir marcher).',
+  'Répète mentalement cette scène 3 fois, lentement, en te voyant réussir.',
+  'Ouvre les yeux. Nomme la prochaine micro-action que tu fais maintenant.',
+];
 
 /** Volatile checklist — state resets via `key` when the urge changes (no effect). */
 function SosChecklist({ steps }: { steps: string[] }) {
@@ -44,12 +59,41 @@ function SosChecklist({ steps }: { steps: string[] }) {
   );
 }
 
+function ImaginalChecklist() {
+  const [checked, setChecked] = useState<Set<number>>(new Set());
+  return (
+    <div className="urge-quick-steps sos-imaginal">
+      <p className="urge-quick-hint">
+        Entraînement imaginal (Baumeister et al., 2024) : répète mentalement la réponse alternative.
+      </p>
+      {IMAGINAL_STEPS.map((s, i) => (
+        <label key={i} className={`urge-quick-step ${checked.has(i) ? 'done' : ''}`}>
+          <input
+            type="checkbox"
+            checked={checked.has(i)}
+            onChange={() => setChecked(prev => {
+              const next = new Set(prev);
+              if (next.has(i)) next.delete(i);
+              else next.add(i);
+              return next;
+            })}
+          />
+          <span>{s}</span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
 export default function UrgeQuickSos() {
   const [tick, setTick] = useState(0);
   const [open, setOpen] = useState(false);
   const [pickedType, setPickedType] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
+  const [sosMode, setSosMode] = useState<'kit' | 'imaginal' | 'act'>('kit');
+  const [actValue, setActValue] = useState('');
+  const [actAction, setActAction] = useState('');
 
   useEffect(() => {
     const unsub = subscribe(() => setTick(t => t + 1));
@@ -71,7 +115,17 @@ export default function UrgeQuickSos() {
     setPickedType(activeUrge?.type ?? null);
     setEditing(false);
     setDraft('');
+    setSosMode('kit');
+    setActValue(activeUrge?.note ?? '');
+    setActAction('');
     setOpen(true);
+  };
+
+  const composedNote = () => {
+    const parts: string[] = [];
+    if (actValue.trim()) parts.push(`Valeur : ${actValue.trim()}`);
+    if (actAction.trim()) parts.push(`Action : ${actAction.trim()}`);
+    return parts.join(' · ') || activeUrge?.note || undefined;
   };
 
   const pickType = (typeId: string) => {
@@ -89,15 +143,22 @@ export default function UrgeQuickSos() {
     setPickedType(typeId);
     setEditing(false);
     setDraft('');
+    setSosMode('kit');
+    setActValue('');
+    setActAction('');
   };
 
   const finish = (kind: 'surfed' | 'gave_in') => {
     if (!activeUrge) return;
-    if (kind === 'surfed') surfUrge(activeUrge.id);
-    else giveInUrge(activeUrge.id);
+    const note = composedNote();
+    if (kind === 'surfed') surfUrge(activeUrge.id, note);
+    else giveInUrge(activeUrge.id, note);
     setPickedType(null);
     setEditing(false);
     setDraft('');
+    setSosMode('kit');
+    setActValue('');
+    setActAction('');
     setOpen(false);
   };
 
@@ -114,6 +175,16 @@ export default function UrgeQuickSos() {
     setSosSteps(targetTypeId, steps.filter((_, i) => i !== idx));
   };
 
+  const toggleTrigger = (value: string) => {
+    if (!activeUrge) return;
+    updateUrgeEntry(activeUrge.id, { trigger: activeUrge.trigger === value ? undefined : value });
+  };
+
+  const toggleEmotion = (value: string) => {
+    if (!activeUrge) return;
+    updateUrgeEntry(activeUrge.id, { emotion: activeUrge.emotion === value ? undefined : value });
+  };
+
   return (
     <div className="urge-quick-sos">
       <button
@@ -122,7 +193,7 @@ export default function UrgeQuickSos() {
         title={activeUrge ? 'Urge en cours — ouvrir le kit SOS (checklist volatile, hors Grid)' : 'SOS urge rapide : log + mini-rituel à cocher (hors Grid)'}
         aria-expanded={open}
       >
-        🌊 SOS{activeUrge ? ' •' : ''}
+        🆘 SOS{activeUrge ? ' ●' : ''}
       </button>
 
       {open && (
@@ -156,50 +227,143 @@ export default function UrgeQuickSos() {
                 )}
               </div>
 
-              {steps.length === 0 && !editing ? (
-                <div className="urge-quick-empty">
-                  <p>Pas encore de kit SOS pour ce type.</p>
-                  <button className="btn btn-sm btn-primary" onClick={() => setEditing(true)}>+ Créer mon rituel (max {MAX_SOS_STEPS})</button>
-                </div>
-              ) : steps.length > 0 ? (
-                <SosChecklist key={urgeKey} steps={steps} />
-              ) : null}
-
-              <div className="urge-quick-edit">
-                {!editing ? (
-                  <button className="btn btn-sm btn-ghost" onClick={() => setEditing(true)}>✎ Éditer le kit</button>
-                ) : (
-                  <>
-                    <div className="urge-quick-edit-row">
-                      <input
-                        className="form-input"
-                        value={draft}
-                        onChange={e => setDraft(e.target.value)}
-                        onKeyDown={e => { if (e.key === 'Enter') saveDraftStep(); }}
-                        placeholder="ex. verre d’eau, respirer 2 min…"
-                        maxLength={80}
-                      />
-                      <button className="btn btn-sm btn-primary" onClick={saveDraftStep} disabled={!draft.trim() || steps.length >= MAX_SOS_STEPS}>+</button>
+              {activeUrge && (
+                <div className="sos-ema">
+                  <div className="sos-ema-row">
+                    <span className="sos-ema-label">Déclencheur</span>
+                    <div className="sos-ema-chips">
+                      {SOS_TRIGGERS.map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          className={`sos-chip ${activeUrge.trigger === t ? 'active' : ''}`}
+                          onClick={() => toggleTrigger(t)}
+                          aria-pressed={activeUrge.trigger === t}
+                        >{t}</button>
+                      ))}
                     </div>
-                    {steps.length > 0 && (
-                      <div className="urge-quick-edit-list">
-                        {steps.map((s, i) => (
-                          <span key={i} className="urge-quick-edit-chip">
-                            {s}
-                            <button onClick={() => removeStep(i)} title="Retirer">×</button>
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    <button className="btn btn-sm btn-ghost" onClick={() => { setEditing(false); setDraft(''); }}>Fermer l’édition</button>
-                  </>
-                )}
+                  </div>
+                  <div className="sos-ema-row">
+                    <span className="sos-ema-label">Émotion</span>
+                    <div className="sos-ema-chips">
+                      {SOS_EMOTIONS.map((e) => (
+                        <button
+                          key={e}
+                          type="button"
+                          className={`sos-chip ${activeUrge.emotion === e ? 'active' : ''}`}
+                          onClick={() => toggleEmotion(e)}
+                          aria-pressed={activeUrge.emotion === e}
+                        >{e}</button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="sos-mode-tabs" role="tablist" aria-label="Outil SOS">
+                <button
+                  type="button" role="tab" aria-selected={sosMode === 'kit'}
+                  className={`sos-mode-tab ${sosMode === 'kit' ? 'active' : ''}`}
+                  onClick={() => setSosMode('kit')}
+                >Kit SOS</button>
+                <button
+                  type="button" role="tab" aria-selected={sosMode === 'imaginal'}
+                  className={`sos-mode-tab ${sosMode === 'imaginal' ? 'active' : ''}`}
+                  onClick={() => setSosMode('imaginal')}
+                >Imagerie</button>
+                <button
+                  type="button" role="tab" aria-selected={sosMode === 'act'}
+                  className={`sos-mode-tab ${sosMode === 'act' ? 'active' : ''}`}
+                  onClick={() => setSosMode('act')}
+                >ACT</button>
               </div>
+
+              {sosMode === 'kit' && (
+                <>
+                  {steps.length === 0 && !editing ? (
+                    <div className="urge-quick-empty">
+                      <p>Pas encore de kit SOS pour ce type.</p>
+                      <button className="btn btn-sm btn-primary" onClick={() => setEditing(true)}>+ Créer mon rituel (max {MAX_SOS_STEPS})</button>
+                    </div>
+                  ) : steps.length > 0 ? (
+                    <SosChecklist key={urgeKey} steps={steps} />
+                  ) : null}
+
+                  <div className="urge-quick-edit">
+                    {!editing ? (
+                      <button className="btn btn-sm btn-ghost" onClick={() => setEditing(true)}>✎ Éditer le kit</button>
+                    ) : (
+                      <>
+                        <div className="urge-quick-edit-row">
+                          <input
+                            className="form-input"
+                            value={draft}
+                            onChange={e => setDraft(e.target.value)}
+                            onKeyDown={e => { if (e.key === 'Enter') saveDraftStep(); }}
+                            placeholder="ex. verre d’eau, respirer 2 min…"
+                            maxLength={80}
+                          />
+                          <button className="btn btn-sm btn-primary" onClick={saveDraftStep} disabled={!draft.trim() || steps.length >= MAX_SOS_STEPS}>+</button>
+                        </div>
+                        {steps.length > 0 && (
+                          <div className="urge-quick-edit-list">
+                            {steps.map((s, i) => (
+                              <span key={i} className="urge-quick-edit-chip">
+                                {s}
+                                <button onClick={() => removeStep(i)} title="Retirer">×</button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <button className="btn btn-sm btn-ghost" onClick={() => { setEditing(false); setDraft(''); }}>Fermer l’édition</button>
+                      </>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {sosMode === 'imaginal' && <ImaginalChecklist />}
+
+              {sosMode === 'act' && (
+                <div className="sos-act">
+                  <p className="urge-quick-hint">
+                    L’envie est là, elle n’a pas à disparaître. Accueille-la sans lutter, puis choisis
+                    une action alignée avec ce qui compte pour toi (ACT, Crosby &amp; Twohig 2016).
+                  </p>
+                  <label className="sos-act-field">
+                    <span>Ce qui compte maintenant (valeur)</span>
+                    <input
+                      value={actValue}
+                      onChange={(e) => setActValue(e.target.value)}
+                      placeholder="ex. être présent, respecter mon sommeil, protéger ma relation"
+                      maxLength={140}
+                    />
+                  </label>
+                  <label className="sos-act-field">
+                    <span>Une petite action engagée</span>
+                    <input
+                      value={actAction}
+                      onChange={(e) => setActAction(e.target.value)}
+                      placeholder="ex. je pose le téléphone et je vais boire de l’eau"
+                      maxLength={140}
+                    />
+                  </label>
+                  {activeUrge && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      onClick={() => updateUrgeEntry(activeUrge.id, { note: composedNote() })}
+                    >
+                      Garder cette note pour cet urge
+                    </button>
+                  )}
+                </div>
+              )}
 
               {activeUrge && (
                 <div className="urge-quick-actions">
-                  <button className="btn btn-sm btn-success" onClick={() => finish('surfed')}>🌊 Surfed !</button>
-                  <button className="btn btn-sm btn-danger" onClick={() => finish('gave_in')}>😔 Gave in</button>
+                  <button className="btn btn-sm btn-success" onClick={() => finish('surfed')}>🆘 Surfed !</button>
+                  <button className="btn btn-sm btn-danger" onClick={() => finish('gave_in')}>😤 Gave in</button>
                 </div>
               )}
             </>

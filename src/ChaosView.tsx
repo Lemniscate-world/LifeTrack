@@ -69,6 +69,7 @@ export default function ChaosView({ onNavigate }: ChaosViewProps) {
     const active =
       dim.habits.length > 0
       || dim.principles.length > 0
+      || dim.events.length > 0
       || dim.boosts.length > 0
       || dim.activeReliefs.length > 0
       || dim.pastBoosts.length > 0;
@@ -98,6 +99,7 @@ export default function ChaosView({ onNavigate }: ChaosViewProps) {
   const violatedPrincipleCount = dimensions.reduce((sum, d) => sum + d.principles.length, 0);
   const reliefTotal = dimensions.reduce((sum, d) => sum + d.reliefPct, 0);
   const alertDimCount = dimensions.filter((d) => d.pct >= 50).length;
+  const activeEventCount = dimensions.reduce((sum, d) => sum + d.events.length, 0);
 
   const level = overallPct >= 50
     ? { cls: 'high', label: 'Élevée' }
@@ -112,18 +114,24 @@ export default function ChaosView({ onNavigate }: ChaosViewProps) {
     : `${linkedHabitCount} habitude${linkedHabitCount > 1 ? 's' : ''} suivie${linkedHabitCount > 1 ? 's' : ''} · ${activeDimCount} dimension${activeDimCount > 1 ? 's' : ''} active${activeDimCount > 1 ? 's' : ''}`;
 
   const focusEntry = activeEntries.find(
-    (e) => e.dim.habits.some((h) => h.triggered) || e.dim.principles.length > 0,
+    (e) => e.dim.habits.some((h) => h.triggered)
+      || e.dim.principles.length > 0
+      || e.dim.events.length > 0,
   );
   const focusTriggered = focusEntry
     ? focusEntry.dim.habits.filter((h) => h.triggered).length
     : 0;
   const focusViolated = focusEntry ? focusEntry.dim.principles.length : 0;
+  const focusEvents = focusEntry ? focusEntry.dim.events.length : 0;
   const focusDetails: string[] = [];
   if (focusTriggered > 0) {
     focusDetails.push(`${focusTriggered} habitude${focusTriggered > 1 ? 's' : ''} en chaos`);
   }
   if (focusViolated > 0) {
     focusDetails.push(`${focusViolated} principe${focusViolated > 1 ? 's' : ''} violé${focusViolated > 1 ? 's' : ''}`);
+  }
+  if (focusEvents > 0) {
+    focusDetails.push(`${focusEvents} événement${focusEvents > 1 ? 's' : ''} passager${focusEvents > 1 ? 's' : ''}`);
   }
 
   return (
@@ -160,7 +168,7 @@ export default function ChaosView({ onNavigate }: ChaosViewProps) {
             <span className={`chaos-level ${level.cls}`}>{level.label}</span>
           </div>
           <p className="chaos-subtitle">{subtitle}</p>
-          {(alertDimCount > 0 || triggeredHabitCount > 0 || violatedPrincipleCount > 0 || reliefTotal > 0) && (
+          {(alertDimCount > 0 || triggeredHabitCount > 0 || violatedPrincipleCount > 0 || reliefTotal > 0 || activeEventCount > 0) && (
             <div className="chaos-chips">
               {alertDimCount > 0 && (
                 <span className="chaos-chip chaos-chip--alert">
@@ -180,6 +188,11 @@ export default function ChaosView({ onNavigate }: ChaosViewProps) {
               {reliefTotal > 0 && (
                 <span className="chaos-chip chaos-chip--relief">
                   −{reliefTotal}% de soulagement actif
+                </span>
+              )}
+              {activeEventCount > 0 && (
+                <span className="chaos-chip chaos-chip--event">
+                  {activeEventCount} événement{activeEventCount > 1 ? 's' : ''} passager{activeEventCount > 1 ? 's' : ''}
                 </span>
               )}
             </div>
@@ -298,6 +311,8 @@ export default function ChaosView({ onNavigate }: ChaosViewProps) {
               rawDim={raw}
               habits={habits}
               today={today}
+              eventHalfLifeDays={report.eventHalfLifeDays}
+              eventHalfLifeLearned={report.eventHalfLifeLearned}
             />
           ))}
         </div>

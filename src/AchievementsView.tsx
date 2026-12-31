@@ -55,6 +55,7 @@ import {
 } from './wins';
 import { computeAutoAchievements } from './autoAchievements';
 import Icon from './components/Icon';
+import { sdtNeedForMedalCategory, SDT_NEED_LABELS, SDT_NOTE } from './sdt';
 import type { Note } from './types';
 
 export default function AchievementsView() {
@@ -737,6 +738,7 @@ export default function AchievementsView() {
               </button>
             </div>
           </div>
+          <p className="sdt-note">{SDT_NOTE}</p>
 
           {(() => {
             const groups = new Map<string, { emoji: string; medals: typeof medals }>();
@@ -748,7 +750,12 @@ export default function AchievementsView() {
             }
             return Array.from(groups.entries()).map(([cat, group]) => (
               <div key={cat} className="gamification-medal-group">
-                <h4 className="gamification-medal-category">{group.emoji} {cat}</h4>
+                <h4 className="gamification-medal-category">
+                  {group.emoji} {cat}
+                  <span className="sdt-need-badge" title={SDT_NOTE}>
+                    {SDT_NEED_LABELS[sdtNeedForMedalCategory(cat)]}
+                  </span>
+                </h4>
                 <div className="gamification-medals-grid">
                   {group.medals.map((m) => (
                     <div

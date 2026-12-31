@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import type { Habit, Note, CheckIn, Mantra, UserPreferences, Capacity, CapacityRating } from './types';
-import { isPartialCheckIn, MAX_SUB_HABITS, MAX_IF_THEN } from './types';
+import { isPartialCheckIn, MAX_SUB_HABITS, MAX_IF_THEN, MAX_WOOP_TEXT } from './types';
 import { dateKeyFromParts } from './dates';
 import ViewTabs, { type ViewKey } from './components/ViewTabs';
 import {
@@ -106,9 +106,13 @@ import LogoMark from './components/Logo';
 import Icon from './components/Icon';
 import PredictorEditor from './components/PredictorEditor';
 import { resolvePredictorUnits, unitDoneToday } from './predictors';
+import { computeJitaiSuggestion } from './jitai';
+import { findRecoveryItems, recoveryHeadline, recoveryMessage } from './recovery';
+import { findBedtimeHabit } from './components/BedtimeRitualCard';
 import { getDimensionAccent } from './chaosDimensions';
 import AiSuggestions from './components/AiSuggestions';
 import SuccessPredictorsPanel from './components/SuccessPredictorsPanel';
+import ResearchHub from './components/ResearchHub';
 
 // Detected at module load (window is always present in browser and Tauri).
 // In test environments this is false. Module-level constant is acceptable
@@ -219,6 +223,15 @@ const DEFAULT_CATEGORIES = [
   // Implementation-intention drafts (si-alors) for the open intentions panel
   const [editIfThenCue, setEditIfThenCue] = useState('');
   const [editIfThenAction, setEditIfThenAction] = useState('');
+  const [dismissedJitaiDay, setDismissedJitaiDay] = useState(() => {
+    try { return localStorage.getItem('lifetrack-jitai-dismissed') || ''; } catch { return ''; }
+  });
+  const [dismissedRecoveryDay, setDismissedRecoveryDay] = useState(() => {
+    try { return localStorage.getItem('lifetrack-recovery-dismissed') || ''; } catch { return ''; }
+  });
+  const [woopOpenHabitId, setWoopOpenHabitId] = useState<string | null>(null);
+  const [woopDraft, setWoopDraft] = useState({ wish: '', outcome: '', obstacle: '', cue: '', action: '' });
+  const [contextCueDraft, setContextCueDraft] = useState('');
 
   function handleIfThenAdd(habitId: string) {
     const cue = editIfThenCue.trim();
@@ -231,6 +244,30 @@ const DEFAULT_CATEGORIES = [
     updateHabit(habitId, { ifThen: [...current, { cue, action }] });
     setEditIfThenCue('');
     setEditIfThenAction('');
+  }
+
+  function handleWoopSave(habitId: string) {
+    const woop = {
+      wish: woopDraft.wish.trim(),
+      outcome: woopDraft.outcome.trim(),
+      obstacle: woopDraft.obstacle.trim(),
+      cue: woopDraft.cue.trim(),
+      action: woopDraft.action.trim(),
+    };
+    if (!woop.wish || !woop.outcome || !woop.obstacle || !woop.cue || !woop.action) return;
+    const habit = habits.find((h) => h.id === habitId);
+    if (!habit) return;
+    const current = habit.ifThen ?? [];
+    const already = current.some((p) => p.cue === woop.cue && p.action === woop.action);
+    const nextIfThen = current.length < MAX_IF_THEN && !already
+      ? [...current, { cue: woop.cue, action: woop.action }]
+      : current;
+    updateHabit(habitId, {
+      woop,
+      ...(nextIfThen.length > 0 ? { ifThen: nextIfThen } : {}),
+    });
+    setWoopDraft({ wish: '', outcome: '', obstacle: '', cue: '', action: '' });
+    setWoopOpenHabitId(null);
   }
   // Sub-habits ("sous-coches") expansion + editor
   const [expandedSubs, setExpandedSubs] = useState<string[]>([]);
@@ -1229,6 +1266,45 @@ const DEFAULT_CATEGORIES = [
     return { dep, withSubs, ifThens: ifThens.slice(0, 4) };
   }, [monthDepressions, todayDay, isCurrentMonth, depThreshold, habits]);
 
+  // --- Research-backed timely banners (Nahum-Shani JITAI, Wohl/Neff recovery,
+  // Ward/Chang/Kroese wind-down) ------------------------------------------------
+  const todayBannerKey = todayStr();
+  const jitai = useMemo(() => {
+    if (!isCurrentMonth || gridMinimal || dismissedJitaiDay === todayBannerKey) return null;
+    try { return computeJitaiSuggestion(habits, allCheckIns, new Date()); } catch { return null; }
+  }, [habits, allCheckIns, isCurrentMonth, gridMinimal, dismissedJitaiDay, todayBannerKey]);
+
+  const recoveryItems = useMemo(() => {
+    if (!isCurrentMonth || gridMinimal || dismissedRecoveryDay === todayBannerKey) return [];
+    try { return findRecoveryItems(habits, allCheckIns, new Date()); } catch { return []; }
+  }, [habits, allCheckIns, isCurrentMonth, gridMinimal, dismissedRecoveryDay, todayBannerKey]);
+
+  const bedtimeHabit = useMemo(() => findBedtimeHabit(habits), [habits]);
+  const bedtimeDoneToday = useMemo(() => {
+    if (!bedtimeHabit) return false;
+    return allCheckIns.some((c) => c.habitId === bedtimeHabit.id && c.date === todayBannerKey && c.completed);
+  }, [bedtimeHabit, allCheckIns, todayBannerKey]);
+  const hourNow = new Date().getHours();
+  const showBedtimeNudge = isCurrentMonth && !gridMinimal && hourNow >= 20 && !!bedtimeHabit && !bedtimeDoneToday;
+
+  const handleJitaiAction = () => {
+    if (!jitai) return;
+    if (jitai.action.kind === 'sub' && jitai.action.subId) {
+      toggleSubCheck(jitai.action.habitId, jitai.action.subId, todayBannerKey);
+    } else {
+      toggleCheckIn(jitai.action.habitId, todayBannerKey);
+    }
+  };
+
+  const dismissJitai = () => {
+    setDismissedJitaiDay(todayBannerKey);
+    try { localStorage.setItem('lifetrack-jitai-dismissed', todayBannerKey); } catch { /* nop */ }
+  };
+  const dismissRecovery = () => {
+    setDismissedRecoveryDay(todayBannerKey);
+    try { localStorage.setItem('lifetrack-recovery-dismissed', todayBannerKey); } catch { /* nop */ }
+  };
+
   // habitId → set of ISO dates completed in the last 14 days (sparklines + recovery flag)
   const last14DoneByHabit = useMemo(() => {
     const m = new Map<string, Set<string>>();
@@ -1792,6 +1868,78 @@ const DEFAULT_CATEGORIES = [
                   )}
                 </div>
               )}
+              {recoveryItems.length > 0 && (
+                <div className="grid-banner recovery-banner" role="status">
+                  <span className="doux-banner-icon"><Icon name="heart" size={17} /></span>
+                  <div className="doux-banner-text">
+                    <strong>{recoveryHeadline(recoveryItems)}</strong>
+                    <ul className="recovery-list">
+                      {recoveryItems.map((item) => (
+                        <li key={item.habitId}>
+                          <span>{recoveryMessage(item)}</span>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            onClick={() => {
+                              if (item.softSubId) toggleSubCheck(item.habitId, item.softSubId, todayBannerKey);
+                              else toggleCheckIn(item.habitId, todayBannerKey);
+                            }}
+                          >
+                            {item.softSubLabel ? 'Version douce' : 'Fait aujourd’hui'}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={dismissRecovery}
+                    title="Masquer pour aujourd'hui — sans culpabilité"
+                  >
+                    Passer sans culpabilité
+                  </button>
+                </div>
+              )}
+              {jitai && (
+                <div className={`grid-banner jitai-banner jitai-${jitai.kind}`} role="status">
+                  <span className="doux-banner-icon"><Icon name="bolt" size={17} /></span>
+                  <div className="doux-banner-text">
+                    <strong>{jitai.title}</strong>
+                    <span>{jitai.body}</span>
+                  </div>
+                  <button type="button" className="btn btn-sm btn-primary" onClick={handleJitaiAction}>
+                    {jitai.actionLabel}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={dismissJitai}
+                    title="Masquer ce rappel pour aujourd'hui"
+                  >
+                    Plus tard
+                  </button>
+                </div>
+              )}
+              {showBedtimeNudge && bedtimeHabit && (
+                <div className="grid-banner bedtime-banner" role="status">
+                  <span className="doux-banner-icon"><Icon name="clock" size={17} /></span>
+                  <div className="doux-banner-text">
+                    <strong>Rituel du soir : dépose le téléphone au bureau.</strong>
+                    <span>
+                      Les écrans du soir fragilisent le sommeil et la vigilance du lendemain (Chang 2015) ;
+                      hors de la pièce, l’attention se libère (Ward 2017).
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => toggleCheckIn(bedtimeHabit.id, todayBannerKey)}
+                  >
+                    Téléphone déposé
+                  </button>
+                </div>
+              )}
               {(() => {
                 // Principles checklist: same checkbox gestures as habits —
                 // cocher = tenu (réduit le chaos), décocher = violé (l'augmente).
@@ -2115,6 +2263,9 @@ const DEFAULT_CATEGORIES = [
                               setEditWhyText(''); // always reset when toggling
                               setEditIfThenCue('');
                               setEditIfThenAction('');
+                              setWoopOpenHabitId(null);
+                              setWoopDraft({ wish: '', outcome: '', obstacle: '', cue: '', action: '' });
+                              setContextCueDraft(isOpening ? (habit.contextCue ?? '') : '');
                             }}
                             title={(habit.why?.length ?? 0) > 0 ? `${habit.why!.length} intention(s)` : 'Add intentions (why?)'}
                           >
@@ -2178,6 +2329,113 @@ const DEFAULT_CATEGORIES = [
                         )}
                         {editingWhyHabitId === habit.id && (
                           <div className="habit-why-edit">
+                            <div className="why-ifthen-section">
+                              <div className="why-header" title="Wood & Neal (2007) / Gardner (2022) : le contexte déclenche l’habitude">
+                                Contexte déclencheur <span className="why-ifthen-hint">(où / quand ?)</span>
+                              </div>
+                              {habit.contextCue && (
+                                <div className="why-row">
+                                  <span className="why-text">{habit.contextCue}</span>
+                                  <button
+                                    className="why-remove"
+                                    onClick={() => updateHabit(habit.id, { contextCue: undefined })}
+                                    title="Retirer le contexte"
+                                  >×</button>
+                                </div>
+                              )}
+                              <div className="why-add-row">
+                                <input
+                                  className="why-input"
+                                  placeholder="ex. après le café, au bureau, avant le coucher"
+                                  maxLength={100}
+                                  value={contextCueDraft}
+                                  onChange={(e) => setContextCueDraft(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' && contextCueDraft.trim()) {
+                                      updateHabit(habit.id, { contextCue: contextCueDraft.trim() });
+                                    }
+                                  }}
+                                />
+                                <button
+                                  className="btn btn-sm btn-primary"
+                                  disabled={!contextCueDraft.trim()}
+                                  onClick={() => {
+                                    if (!contextCueDraft.trim()) return;
+                                    updateHabit(habit.id, { contextCue: contextCueDraft.trim() });
+                                  }}
+                                >OK</button>
+                              </div>
+                            </div>
+                            <div className="why-ifthen-section">
+                              <div className="why-header" title="Wang et al. (2021) : Wish, Outcome, Obstacle, Plan">
+                                WOOP / MCII <span className="why-ifthen-hint">(contraster souhait et obstacle, puis si-alors)</span>
+                              </div>
+                              {habit.woop ? (
+                                <div className="woop-summary">
+                                  <div><strong>Souhait :</strong> {habit.woop.wish}</div>
+                                  <div><strong>Résultat :</strong> {habit.woop.outcome}</div>
+                                  <div><strong>Obstacle :</strong> {habit.woop.obstacle}</div>
+                                  <div><strong>Plan :</strong> Si <em>{habit.woop.cue}</em> → <strong>{habit.woop.action}</strong></div>
+                                  <div className="research-tool-actions">
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-ghost"
+                                      onClick={() => {
+                                        setWoopDraft({ ...habit.woop! });
+                                        setWoopOpenHabitId(habit.id);
+                                      }}
+                                    >Modifier</button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-ghost"
+                                      onClick={() => updateHabit(habit.id, { woop: undefined })}
+                                    >Retirer</button>
+                                  </div>
+                                </div>
+                              ) : null}
+                              {woopOpenHabitId === habit.id ? (
+                                <div className="woop-form">
+                                  {([
+                                    ['wish', 'Souhait (W) — ex. être plus constant'],
+                                    ['outcome', 'Résultat (O) — ex. me sentir fier et lucide'],
+                                    ['obstacle', 'Obstacle (O) — ex. le soir, je scrolle'],
+                                    ['cue', 'Si… (plan) — ex. il est 22h et je suis sur le canapé'],
+                                    ['action', 'Alors… (plan) — ex. je pose le téléphone au bureau'],
+                                  ] as const).map(([key, placeholder]) => (
+                                    <input
+                                      key={key}
+                                      className="why-input"
+                                      placeholder={placeholder}
+                                      maxLength={MAX_WOOP_TEXT}
+                                      value={woopDraft[key]}
+                                      onChange={(e) => setWoopDraft((prev) => ({ ...prev, [key]: e.target.value }))}
+                                    />
+                                  ))}
+                                  <div className="research-tool-actions">
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-primary"
+                                      onClick={() => handleWoopSave(habit.id)}
+                                      disabled={!woopDraft.wish.trim() || !woopDraft.outcome.trim() || !woopDraft.obstacle.trim() || !woopDraft.cue.trim() || !woopDraft.action.trim()}
+                                    >Enregistrer le WOOP</button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-ghost"
+                                      onClick={() => { setWoopOpenHabitId(null); setWoopDraft({ wish: '', outcome: '', obstacle: '', cue: '', action: '' }); }}
+                                    >Annuler</button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-ghost"
+                                  onClick={() => {
+                                    setWoopDraft(habit.woop ?? { wish: '', outcome: '', obstacle: '', cue: '', action: '' });
+                                    setWoopOpenHabitId(habit.id);
+                                  }}
+                                >{habit.woop ? 'Modifier le WOOP' : '+ Créer un WOOP / MCII'}</button>
+                              )}
+                            </div>
                             <div className="why-header">Pourquoi fais-tu « {habit.name} » ?</div>
                             {(habit.why ?? []).map((w, i) => (
                               <div key={i} className="why-row">
@@ -3395,6 +3653,7 @@ function InsightsHubRoute({
         onView={onView}
       />
       {habits.length > 0 && <SuccessPredictorsPanel habits={habits} checkIns={checkIns} />}
+      <ResearchHub habits={habits} checkIns={checkIns} />
       {habits.length > 0 && <AiSuggestions />}
     </>
   );

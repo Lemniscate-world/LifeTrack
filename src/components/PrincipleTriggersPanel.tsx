@@ -4,6 +4,7 @@ import type { ChaosTrigger, ChaosEventKind, Habit } from '../types';
 import { MAX_IF_THEN_TEXT, CHAOS_EVENT_KINDS, CHAOS_EVENT_KIND_LABELS } from '../types';
 import {
   addChaosTrigger,
+  deleteChaosTrigger,
   toggleChaosTrigger,
   renameChaosTrigger,
   setTriggerIfThen,
@@ -227,6 +228,16 @@ export default function PrincipleTriggersPanel({
                   + Si-alors
                 </button>
               ) : null}
+
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost principles-panel-delete"
+                onClick={() => deleteChaosTrigger(dimensionId, trigger.id)}
+                title="Supprimer définitivement ce principe (et ses routines)"
+                aria-label={`Supprimer le principe ${trigger.label}`}
+              >
+                Supprimer
+              </button>
 
               {variant === 'full' && routines.length > 0 && (
                 <details

@@ -4,7 +4,9 @@ import type { ChaosDimension, Habit } from '../types';
 import type { ChaosDimensionReport } from '../store';
 import {
   addChaosBoost,
+  addChaosEvent,
   deleteChaosBoost,
+  deleteChaosEvent,
   getCheckIn,
   toggleChaosBoost,
   toggleCheckIn,
@@ -23,12 +25,19 @@ interface ChaosDimensionCardProps {
   rawDim: ChaosDimension | undefined;
   habits: Habit[];
   today: string;
+  eventHalfLifeDays: number;
+  eventHalfLifeLearned: boolean;
 }
 
-export default function ChaosDimensionCard({ dim, rawDim, habits, today }: ChaosDimensionCardProps) {
+export default function ChaosDimensionCard({
+  dim, rawDim, habits, today, eventHalfLifeDays, eventHalfLifeLearned,
+}: ChaosDimensionCardProps) {
   const [boostOpen, setBoostOpen] = useState(false);
   const [boostLabel, setBoostLabel] = useState('');
   const [boostRelief, setBoostRelief] = useState(15);
+  const [eventOpen, setEventOpen] = useState(false);
+  const [eventLabel, setEventLabel] = useState('');
+  const [eventImpact, setEventImpact] = useState(40);
 
   const accent = getDimensionAccent(dim.id);
   const triggers = rawDim?.triggers ?? [];
@@ -43,7 +52,8 @@ export default function ChaosDimensionCard({ dim, rawDim, habits, today }: Chaos
     && triggers.length === 0
     && dim.boosts.length === 0
     && dim.activeReliefs.length === 0
-    && dim.pastBoosts.length === 0;
+    && dim.pastBoosts.length === 0
+    && dim.events.length === 0;
 
   // Show the habits that need attention first; stable within each group.
   const sortedHabits = [...dim.habits].sort(
@@ -65,6 +75,11 @@ export default function ChaosDimensionCard({ dim, rawDim, habits, today }: Chaos
   } else if (triggers.length > 0) {
     summaryParts.push(
       `${heldCount} principe${heldCount > 1 ? 's' : ''} tenu${heldCount > 1 ? 's' : ''} (−${heldPct}%)`,
+    );
+  }
+  if (dim.events.length > 0) {
+    summaryParts.push(
+      `${dim.events.length} événement${dim.events.length > 1 ? 's' : ''} passager${dim.events.length > 1 ? 's' : ''} (+${dim.eventPct}%)`,
     );
   }
   if (dim.reliefPct > 0) summaryParts.push(`−${dim.reliefPct}% boost actif`);
@@ -188,6 +203,107 @@ export default function ChaosDimensionCard({ dim, rawDim, habits, today }: Chaos
           })}
         </div>
       )}
+
+      <div className="chaos-events">
+        <div className="chaos-section-head">
+          <span className="chaos-section-title">Événements passagers</span>
+          <span className="chaos-section-meta">
+            {dim.events.length > 0
+              ? `+${dim.eventPct}% · demi-vie ${eventHalfLifeDays} j`
+              : `demi-vie ${eventHalfLifeDays} j`}
+          </span>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost chaos-boost-toggle"
+            onClick={() => setEventOpen((v) => !v)}
+            title="Un événement ponctuel (rejet, conflit…) qui pèse puis s'estompe tout seul"
+            aria-label={eventOpen ? `Fermer le formulaire d'événement pour ${dim.name}` : `Ajouter un événement passager pour ${dim.name}`}
+            aria-expanded={eventOpen}
+          >
+            {eventOpen ? 'Fermer' : '+ Événement'}
+          </button>
+        </div>
+        <p className="chaos-events-hint">
+          {eventHalfLifeLearned
+            ? `Demi-vie apprise sur tes données : ${eventHalfLifeDays} j. La pression baisse de moitié tous les ${eventHalfLifeDays} jours.`
+            : `Demi-vie par défaut : ${eventHalfLifeDays} j — elle s'apprend depuis tes check-ins de Traitement émotionnel.`}
+        </p>
+        {dim.events.length > 0 && (
+          <ul className="chaos-event-list">
+            {dim.events.map((s) => {
+              const e = s.event;
+              const retained = e.impact > 0 ? Math.round((s.current / e.impact) * 100) : 0;
+              return (
+                <li key={e.id} className="chaos-event-item">
+                  <div className="chaos-event-main">
+                    <span className="chaos-event-label">{e.label}</span>
+                    <span className="chaos-event-meta">
+                      jour {s.ageDays} · {retained}% restant · ≈{s.daysLeft} j avant extinction
+                    </span>
+                    <div className="chaos-event-bar" aria-hidden="true">
+                      <div style={{ width: `${Math.min(100, retained)}%` }} />
+                    </div>
+                  </div>
+                  <span className="chaos-event-pct">+{s.current}%</span>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost chaos-boost-delete"
+                    onClick={() => deleteChaosEvent(e.id)}
+                    title="Supprimer cet événement"
+                    aria-label={`Supprimer l'événement ${e.label}`}
+                  >
+                    ×
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {eventOpen && (
+          <form
+            className="chaos-boost-add chaos-event-add"
+            onSubmit={(ev) => {
+              ev.preventDefault();
+              if (!eventLabel.trim()) return;
+              if (addChaosEvent(dim.id, eventLabel, eventImpact)) {
+                setEventLabel('');
+                setEventImpact(40);
+                setEventOpen(false);
+              }
+            }}
+          >
+            <input
+              type="text"
+              placeholder="Événement (ex. Rejet amoureux)"
+              value={eventLabel}
+              autoFocus
+              maxLength={120}
+              onChange={(ev) => setEventLabel(ev.target.value)}
+              onKeyDown={(ev) => {
+                if (ev.key === 'Escape') {
+                  setEventOpen(false);
+                  setEventLabel('');
+                }
+              }}
+              aria-label={`Nouvel événement passager pour ${dim.name}`}
+            />
+            <div className="principles-panel-weight-field">
+              <input
+                type="number"
+                min={1}
+                max={100}
+                value={eventImpact}
+                onChange={(ev) => setEventImpact(parseInt(ev.target.value, 10) || 0)}
+                aria-label="Impact initial en pourcentage"
+              />
+              <span>%</span>
+            </div>
+            <button type="submit" className="btn btn-sm btn-primary" disabled={!eventLabel.trim()}>
+              + Ajouter
+            </button>
+          </form>
+        )}
+      </div>
 
       <div className="chaos-principles">
         <div className="chaos-section-head">

@@ -11,6 +11,16 @@ export const MAX_IF_THEN = 3;
 /** Max length per cue/action — a plan must fit on one line to fire fast. */
 export const MAX_IF_THEN_TEXT = 80;
 
+/** WOOP / MCII plan (Wang et al. 2021): Wish, Outcome, Obstacle, Plan. */
+export interface WoopPlan {
+  wish: string;
+  outcome: string;
+  obstacle: string;
+  cue: string;
+  action: string;
+}
+export const MAX_WOOP_TEXT = 140;
+
 // A sub-habit ("sous-coche"): a small, concrete facet of a parent habit,
 // e.g. Work → "working while depressed · 10 min". Embedded in the parent
 // (not a top-level habit) so the grid, streaks and stats stay intact.
@@ -90,6 +100,12 @@ export interface Habit {
   // cue to a concrete response roughly doubles follow-through vs bare goals.
   // Surfaced by the low-mood banner so the plan fires exactly when needed.
   ifThen?: IfThenPlan[];
+  // Contextual cue (Wood & Neal 2007; Gardner 2022): WHERE/WHEN the habit is
+  // anchored (e.g. "après le café", "au bureau"). Habit strength is contextual.
+  contextCue?: string;
+  // WOOP / MCII plan (Wang et al. 2021): contrasted wish/outcome/obstacle +
+  // if-then plan. The cue/action pair feeds the JITAI when available.
+  woop?: WoopPlan;
   // Multi-click: when true (default), click increments count. When false, simple toggle on/off.
   multiClick?: boolean;
   // Monthly focus: YYYY-MM when this habit was set as focus of the month
@@ -198,6 +214,28 @@ export interface ChaosDimension {
   triggers: ChaosTrigger[];
 }
 
+/** Private, non-diagnostic control check-in (inspired by Bőthe et al. 2018
+ * and the ICD-11 CSBD framing of Kraus et al. 2018). Scores are 1-5. */
+export interface PrivateControlCheck {
+  id: string;
+  date: string;
+  control: number;    // 1 = aucune maîtrise … 5 = maîtrise
+  priority: number;   // 1 = jamais prioritaire … 5 = envahit tout
+  conflict: number;   // 1 = aucun conflit … 5 = conflits importants
+  relapse: number;    // 1 = jamais … 5 = très souvent
+  distress: number;   // 1 = serein … 5 = très en détresse
+  functioning: number; // 1 = intact … 5 = très dégradé
+  createdAt: string;
+}
+export const PRIVATE_CONTROL_LABELS: { key: keyof Omit<PrivateControlCheck, 'id' | 'date' | 'createdAt'>; label: string; low: string; high: string }[] = [
+  { key: 'control', label: 'Maîtrise', low: 'Je choisis', high: 'Je subis' },
+  { key: 'priority', label: 'Priorité', low: 'À sa place', high: 'Envahit tout' },
+  { key: 'conflict', label: 'Conflit', low: 'Aucun', high: 'Important' },
+  { key: 'relapse', label: 'Rechutes', low: 'Rare', high: 'Fréquent' },
+  { key: 'distress', label: 'Détresse', low: 'Serein', high: 'Très lourd' },
+  { key: 'functioning', label: 'Fonctionnement', low: 'Intact', high: 'Dégradé' },
+];
+
 export interface ChaosLink {
   dimension: string; // dimension id
   impact: number;    // 0-100, percent added when triggered
@@ -221,6 +259,18 @@ export interface ChaosBoost {
 
 /** How long a completed boost relieves its dimension (flat, then fades). */
 export const CHAOS_BOOST_RELIEF_DAYS = 7;
+
+/** A one-off external shock (e.g. "Rejet amoureux") that heats a dimension
+ * then fades exponentially. The half-life is learned from emotional check-ins. */
+export interface ChaosEvent {
+  id: string;
+  dimensionId: string;
+  label: string;
+  impact: number; // initial pressure in percentage points (1-100)
+  date: string; // YYYY-MM-DD occurrence day
+  createdAt: string; // ISO timestamp
+  kind?: ChaosEventKind;
+}
 
 export interface RoutineStep {
   id: string;
@@ -341,6 +391,10 @@ export interface Experiment {
   conclusion: string;       // filled at completion
   createdAt: string;
   completedAt?: string;
+  /** Pre-registered success criterion (Lillie et al. 2011): decided before starting. */
+  successCriterion?: string;
+  /** Optional numeric target: minimum completion rate (0-100) over the window. */
+  targetRate?: number;
 }
 
 // --- Urge Surfing ---
@@ -355,6 +409,8 @@ export interface UrgeEntry {
   outcome: 'surfed' | 'gave_in' | 'active';
   note?: string;      // free-form reflection
   trigger?: string;   // what triggered the urge
+  /** Affect label at the moment of the urge (Lieberman et al. 2007). */
+  emotion?: string;
   counterHabits?: string[]; // habit IDs used as counter-measures
 }
 
@@ -647,6 +703,10 @@ export interface AppData {
   routines?: Routine[];
   /** One-shot relief actions per chaos dimension (pending reminders + 7-day relief). */
   chaosBoosts?: ChaosBoost[];
+  /** Transient one-off shocks whose pressure decays over time. */
+  chaosEvents?: ChaosEvent[];
+  /** Optional private control check-in (PPCS-inspired, non-diagnostic). */
+  privateChecks?: PrivateControlCheck[];
   // --- Emotional Processing (type of journaling) ---
   emotionalEvents?: EmotionalEvent[];
   emotionalChecks?: EmotionalCheck[];

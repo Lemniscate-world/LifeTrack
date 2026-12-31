@@ -171,7 +171,7 @@ function summarizeChaos(): string {
   try {
     const report = computeChaosReport();
     const dims = report.dimensions
-      .map((d) => `${d.name}: ${d.pct}%${d.habits.length > 0 ? ` (${d.habits.filter((h) => h.triggered).length}/${d.habits.length} habits in chaos)` : ''}${d.principles.length > 0 ? ` [${d.principles.length} principle${d.principles.length > 1 ? 's' : ''} violated: ${d.principles.map((p) => `${p.label} (${p.kind})`).join('; ')}]` : ''}${d.reliefPct > 0 ? ` [-${d.reliefPct}% relief: ${d.activeReliefs.map((b) => b.label).join('; ')}]` : ''}${d.boosts.length > 0 ? ` [${d.boosts.length} boost${d.boosts.length > 1 ? 's' : ''} pending: ${d.boosts.map((b) => `${b.label} (-${b.relief}%)`).join('; ')}]` : ''}`)
+      .map((d) => `${d.name}: ${d.pct}%${d.habits.length > 0 ? ` (${d.habits.filter((h) => h.triggered).length}/${d.habits.length} habits in chaos)` : ''}${d.principles.length > 0 ? ` [${d.principles.length} principle${d.principles.length > 1 ? 's' : ''} violated: ${d.principles.map((p) => `${p.label} (${p.kind})`).join('; ')}]` : ''}${d.reliefPct > 0 ? ` [-${d.reliefPct}% relief: ${d.activeReliefs.map((b) => b.label).join('; ')}]` : ''}${d.boosts.length > 0 ? ` [${d.boosts.length} boost${d.boosts.length > 1 ? 's' : ''} pending: ${d.boosts.map((b) => `${b.label} (-${b.relief}%)`).join('; ')}]` : ''}${d.events.length > 0 ? ` [${d.events.length} transient event${d.events.length > 1 ? 's' : ''} decaying (half-life ${report.eventHalfLifeDays}d, ${report.eventHalfLifeLearned ? 'learned' : 'prior'}): ${d.events.map((e) => `${e.event.label} +${e.current}% (~${e.daysLeft}d left)`).join('; ')}]` : ''}`)
       .join(', ');
     return `  overall ${report.overallPct}% | ${dims}`;
   } catch {
@@ -519,6 +519,7 @@ export function buildAiContext(data: AppData): string {
   const completedCheckIns = allCheckIns.filter((c) => c.completed).length;
   const withNotes = allCheckIns.filter((c) => c.notes?.length).length;
   sections.push(`## OVERVIEW\n  ${data.habits.length} habits (${habits.length} active), ${totalCheckIns} check-ins (${completedCheckIns} completed), ${(data.notes ?? []).length} standalone notes, ${withNotes} check-ins with notes.`);
+  sections.push('## RESEARCH BASIS\n  Behaviour-change suggestions must name a BCT (Michie et al., 2013) and respect autonomy/competence/relatedness (Ryan & Deci, 2000). No moralizing, no shame after a missed day (Wohl et al., 2010; Neff, 2003). Cite paper DOIs from the ResearchHub only if literally relevant.');
 
   return sections.join('\n\n');
 }

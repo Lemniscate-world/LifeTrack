@@ -844,12 +844,13 @@ async fn analyze_habits(
          Respond ONLY with strict JSON (no markdown, no code fences), with exactly this schema:\n\
          {{\n  \
            \"summary\": \"1-2 sentence warm overview of the user's state\",\n  \
-           \"top_priorities\": [{{\"title\": \"short label\", \"why\": \"the evidence from their data\", \"action\": \"ONE concrete next action\"}}],\n  \
+           \"top_priorities\": [{{\"title\": \"short label\", \"why\": \"the evidence from their data\", \"action\": \"ONE concrete next action\", \"bct\": \"BCT code + label, e.g. 2.3 Auto-surveillance\"}}],\n  \
            \"trends\": [{{\"title\": \"short label\", \"detail\": \"what is working and should be kept or doubled down\"}}],\n  \
            \"risks\": [{{\"title\": \"short label\", \"detail\": \"what is sliding toward chaos\", \"action\": \"how to course-correct\"}}],\n  \
            \"next_step\": \"one small, specific action to take today\"\n\
          }}\n\
          Rules: 1-2 top_priorities, 1-3 trends, 1-3 risks. Be warm, direct, non-judgmental, specific.\n\
+         For EVERY top_priority, add a \"bct\" field naming the behaviour-change technique from the Michie et al. (2013) taxonomy: choose among 1.1 Objectifs comportementaux, 1.2 Planification du comportement, 1.4 Revue du comportement, 2.3 Auto-surveillance du comportement, 2.4 Auto-surveillance des resultats, 3.1 Soutien social, 4.1 Instruction, 5.1 Consequences sanitaires, 8.7 Gradation des taches, 10.4 Reevaluation cognitive, 11.2 Reduction des indices, 12.5 Ajout d'objets dans l'environnement.\n\
          Anti-fabrication (STRICT):\n\
          - Only reference figures, percentages, dates or habits that literally appear in the report. Never invent a completion rate, a streak, a date, a mood count or a habit that is not written there.\n\
          - Prefer the computed sections (DATA COVERAGE, CORRELATIONS, TRENDS, URGES & MOOD ANALYSIS, LEVER VALIDATION & RELAPSE). Treat a number marked \"n.s.\" or \"not significant\" as a possible-but-unconfirmed signal, never as a fact.\n\

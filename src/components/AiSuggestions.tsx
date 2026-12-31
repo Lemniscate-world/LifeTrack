@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { exportAllData, getPreferences } from '../store';
 import { buildAiContext } from '../aiContext';
+import { bctLabel } from '../evidence';
 import Icon from './Icon';
 
-interface Priority { title: string; why?: string; action?: string }
+interface Priority { title: string; why?: string; action?: string; bct?: string }
 interface TrendItem { title: string; detail?: string }
 interface RiskItem { title: string; detail?: string; action?: string }
 interface AiAnalysis {
@@ -24,7 +25,7 @@ function normalizeAnalysis(raw: unknown): AiAnalysis | null {
   const priorities = Array.isArray(o.top_priorities)
     ? o.top_priorities
       .filter((p): p is Record<string, unknown> => !!p && typeof p === 'object')
-      .map((p) => ({ title: asString(p.title), why: asString(p.why), action: asString(p.action) }))
+      .map((p) => ({ title: asString(p.title), why: asString(p.why), action: asString(p.action), bct: asString(p.bct) }))
       .filter((p) => p.title || p.why || p.action)
       .slice(0, 4)
     : [];
@@ -171,6 +172,11 @@ export default function AiSuggestions() {
                     {result.top_priorities.map((p, i) => (
                       <article key={i} className="ai-suggest-priority">
                         <h5>{p.title || `Priorité ${i + 1}`}</h5>
+                        {p.bct && (
+                          <span className="ai-suggest-bct" title="Technique de changement de comportement (Michie et al., 2013)">
+                            {p.bct}{bctLabel(p.bct.split(/\s/)[0]) ? ` · ${bctLabel(p.bct.split(/\s/)[0])}` : ''}
+                          </span>
+                        )}
                         {p.why && <p className="ai-suggest-why">{p.why}</p>}
                         {p.action && <p className="ai-suggest-action"><Icon name="arrowRight" size={13} /> {p.action}</p>}
                       </article>
