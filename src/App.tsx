@@ -1270,14 +1270,14 @@ const DEFAULT_CATEGORIES = [
   // Ward/Chang/Kroese wind-down) ------------------------------------------------
   const todayBannerKey = todayStr();
   const jitai = useMemo(() => {
-    if (!isCurrentMonth || gridMinimal || dismissedJitaiDay === todayBannerKey) return null;
+    if (!isCurrentMonth || dismissedJitaiDay === todayBannerKey) return null;
     try { return computeJitaiSuggestion(habits, allCheckIns, new Date()); } catch { return null; }
-  }, [habits, allCheckIns, isCurrentMonth, gridMinimal, dismissedJitaiDay, todayBannerKey]);
+  }, [habits, allCheckIns, isCurrentMonth, dismissedJitaiDay, todayBannerKey]);
 
   const recoveryItems = useMemo(() => {
-    if (!isCurrentMonth || gridMinimal || dismissedRecoveryDay === todayBannerKey) return [];
+    if (!isCurrentMonth || dismissedRecoveryDay === todayBannerKey) return [];
     try { return findRecoveryItems(habits, allCheckIns, new Date()); } catch { return []; }
-  }, [habits, allCheckIns, isCurrentMonth, gridMinimal, dismissedRecoveryDay, todayBannerKey]);
+  }, [habits, allCheckIns, isCurrentMonth, dismissedRecoveryDay, todayBannerKey]);
 
   const bedtimeHabit = useMemo(() => findBedtimeHabit(habits), [habits]);
   const bedtimeDoneToday = useMemo(() => {
@@ -1285,7 +1285,7 @@ const DEFAULT_CATEGORIES = [
     return allCheckIns.some((c) => c.habitId === bedtimeHabit.id && c.date === todayBannerKey && c.completed);
   }, [bedtimeHabit, allCheckIns, todayBannerKey]);
   const hourNow = new Date().getHours();
-  const showBedtimeNudge = isCurrentMonth && !gridMinimal && hourNow >= 20 && !!bedtimeHabit && !bedtimeDoneToday;
+  const showBedtimeNudge = isCurrentMonth && hourNow >= 20 && !!bedtimeHabit && !bedtimeDoneToday;
 
   const handleJitaiAction = () => {
     if (!jitai) return;
