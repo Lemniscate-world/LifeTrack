@@ -15851,3 +15851,107 @@ details.ach-fold > summary .ui-icon {
   padding: 0.12rem 0.45rem; border-radius: 999px; background: color-mix(in srgb, var(--primary) 12%, transparent);
   color: var(--primary); border: 1px solid color-mix(in srgb, var(--primary) 30%, transparent);
 }
+
+/* ===== Chaos transient events (research, clean card layout) ===== */
+.chaos-events {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.chaos-events-hint {
+  margin: 0 0 8px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.chaos-event-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.chaos-event-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 10px 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--dim-accent, var(--primary)) 22%, var(--border));
+  background: color-mix(in srgb, var(--dim-accent, var(--primary)) 5%, var(--bg-alt));
+  box-shadow: inset 3px 0 0 var(--dim-accent, var(--primary));
+}
+.chaos-event-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.chaos-event-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.chaos-event-pct {
+  flex: 0 0 auto;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-family: ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 7px;
+  line-height: 1.25;
+}
+.chaos-event-delete {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+}
+.chaos-event-delete:hover {
+  color: #b91c1c;
+  background: color-mix(in srgb, #ef4444 10%, transparent);
+}
+.chaos-event-meta {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.chaos-event-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dim-accent, var(--primary)) 15%, var(--border));
+  overflow: hidden;
+}
+.chaos-event-bar > div {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--dim-accent, var(--primary));
+  transition: width 0.4s ease;
+}
+.chaos-events .chaos-event-add {
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--border);
+}
+@media (prefers-reduced-motion: reduce) {
+  .chaos-event-bar > div { transition: none; }
+}

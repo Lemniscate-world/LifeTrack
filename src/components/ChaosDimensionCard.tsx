@@ -207,11 +207,11 @@ export default function ChaosDimensionCard({
       <div className="chaos-events">
         <div className="chaos-section-head">
           <span className="chaos-section-title">Événements passagers</span>
-          <span className="chaos-section-meta">
-            {dim.events.length > 0
-              ? `+${dim.eventPct}% · demi-vie ${eventHalfLifeDays} j`
-              : `demi-vie ${eventHalfLifeDays} j`}
-          </span>
+          {dim.events.length > 0 && (
+            <span className="chaos-section-meta">
+              +{dim.eventPct}% · demi-vie {eventHalfLifeDays} j
+            </span>
+          )}
           <button
             type="button"
             className="btn btn-sm btn-ghost chaos-boost-toggle"
@@ -223,37 +223,40 @@ export default function ChaosDimensionCard({
             {eventOpen ? 'Fermer' : '+ Événement'}
           </button>
         </div>
-        <p className="chaos-events-hint">
-          {eventHalfLifeLearned
-            ? `Demi-vie apprise sur tes données : ${eventHalfLifeDays} j. La pression baisse de moitié tous les ${eventHalfLifeDays} jours.`
-            : `Demi-vie par défaut : ${eventHalfLifeDays} j — elle s'apprend depuis tes check-ins de Traitement émotionnel.`}
-        </p>
+        {(dim.events.length > 0 || eventOpen) && (
+          <p className="chaos-events-hint">
+            {eventHalfLifeLearned
+              ? `Demi-vie apprise sur tes données : ${eventHalfLifeDays} j — la pression fond de moitié tous les ${eventHalfLifeDays} j.`
+              : `Demi-vie ${eventHalfLifeDays} j par défaut — s'affine avec tes check-ins de Traitement émotionnel.`}
+          </p>
+        )}
         {dim.events.length > 0 && (
           <ul className="chaos-event-list">
             {dim.events.map((s) => {
               const e = s.event;
               const retained = e.impact > 0 ? Math.round((s.current / e.impact) * 100) : 0;
+              const ageLabel = s.ageDays === 0 ? "Aujourd'hui" : s.ageDays === 1 ? 'Hier' : `Il y a ${s.ageDays} j`;
               return (
                 <li key={e.id} className="chaos-event-item">
-                  <div className="chaos-event-main">
+                  <div className="chaos-event-top">
                     <span className="chaos-event-label">{e.label}</span>
-                    <span className="chaos-event-meta">
-                      jour {s.ageDays} · {retained}% restant · ≈{s.daysLeft} j avant extinction
-                    </span>
-                    <div className="chaos-event-bar" aria-hidden="true">
-                      <div style={{ width: `${Math.min(100, retained)}%` }} />
-                    </div>
+                    <span className="chaos-event-pct">+{s.current}%</span>
+                    <button
+                      type="button"
+                      className="chaos-event-delete"
+                      onClick={() => deleteChaosEvent(e.id)}
+                      title="Supprimer cet événement"
+                      aria-label={`Supprimer l'événement ${e.label}`}
+                    >
+                      ×
+                    </button>
                   </div>
-                  <span className="chaos-event-pct">+{s.current}%</span>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-ghost chaos-boost-delete"
-                    onClick={() => deleteChaosEvent(e.id)}
-                    title="Supprimer cet événement"
-                    aria-label={`Supprimer l'événement ${e.label}`}
-                  >
-                    ×
-                  </button>
+                  <div className="chaos-event-meta">
+                    {ageLabel} · {retained} % restant · ≈{s.daysLeft} j avant extinction
+                  </div>
+                  <div className="chaos-event-bar" aria-hidden="true">
+                    <div style={{ width: `${Math.min(100, retained)}%` }} />
+                  </div>
                 </li>
               );
             })}
