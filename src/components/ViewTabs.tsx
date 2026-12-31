@@ -7,7 +7,7 @@ import Icon from './Icon';
 
 export type ViewKey =
   | 'grid' | 'insights' | 'chaos' | 'emotions'
-  | 'principles' | 'achievements' | 'correlations'
+  | 'principles' | 'achievements' | 'wrapped' | 'correlations'
   | 'settings';
 
 interface ViewTabsProps {
@@ -64,6 +64,9 @@ export default function ViewTabs({ view, onView }: ViewTabsProps) {
       </button>
       <button role="tab" aria-selected={view === 'achievements'} className={ACTIVE(view, 'achievements')} onClick={() => onView('achievements')}>
         <Icon name="achievements" size={14} /> Achievements
+      </button>
+      <button role="tab" aria-selected={view === 'wrapped'} className={ACTIVE(view, 'wrapped')} onClick={() => onView('wrapped')}>
+        <Icon name="sparkles" size={14} /> Wrapped
       </button>
       <button role="tab" aria-selected={view === 'correlations'} className={ACTIVE(view, 'correlations')} onClick={() => onView('correlations')}>
         <Icon name="correlations" size={14} /> Corr.

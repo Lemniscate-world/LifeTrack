@@ -11,9 +11,10 @@ describe('ViewTabs', () => {
     const onView = vi.fn();
     const { container } = render(<ViewTabs view="grid" onView={onView} />);
     const tabs = container.querySelectorAll('.view-tab');
-    expect(tabs).toHaveLength(8);
+    expect(tabs).toHaveLength(9);
     expect(screen.getByRole('tab', { name: /chaos/i })).toBeDefined();
     expect(screen.getByRole('tab', { name: /achievements/i })).toBeDefined();
+    expect(screen.getByRole('tab', { name: /wrapped/i })).toBeDefined();
     fireEvent.click(screen.getByRole('tab', { name: /chaos/i }));
     expect(onView).toHaveBeenCalledWith('chaos');
   });

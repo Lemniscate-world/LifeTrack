@@ -91,6 +91,8 @@ import SettingsView from './SettingsView';
 import ShortcutsHelp from './ShortcutsHelp';
 import UrgeQuickSos from './components/UrgeQuickSos';
 import CorrelationsView from './CorrelationsView';
+import YearWrappedView from './YearWrappedView';
+import TabTutorial from './components/TabTutorial';
 import { playCompletionSound, playLevelUpSound } from './audio';
 // (Mood view removed — emotional state is tracked via the 'emotional' chaos dimension.)
 import { computeXp, levelForXp, rankForLevel } from './gamification';
@@ -315,6 +317,8 @@ const DEFAULT_CATEGORIES = [
   const [savedMsg, setSavedMsg] = useState('');
   // Shortcuts help + toast
   const [showShortcuts, setShowShortcuts] = useState(false);
+  // Per-tab tutorial modal (toolbar button / F1)
+  const [showTutorial, setShowTutorial] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Gamification: level-up celebration (confetti + toast)
@@ -806,7 +810,7 @@ const DEFAULT_CATEGORIES = [
       if (ctrl && e.key >= '0' && e.key <= '9') {
         e.preventDefault();
         // Ctrl order = nav order (Statistics, Skills, Urges Book, Stacks removed)
-        const tabs: string[] = ['settings', 'grid', 'insights', 'chaos', 'emotions', 'principles', 'achievements', 'correlations'];
+        const tabs: string[] = ['settings', 'grid', 'insights', 'chaos', 'emotions', 'principles', 'achievements', 'correlations', 'wrapped'];
         const idx = e.key === '0' ? 0 : parseInt(e.key, 10);
         const viewKey = tabs[idx] as typeof view;
         if (viewKey) setView(viewKey);
@@ -836,6 +840,11 @@ const DEFAULT_CATEGORIES = [
           setYear(now.getFullYear());
           setMonth(now.getMonth());
         }
+      }
+      // F1: open the tutorial for the current tab
+      if (e.key === 'F1') {
+        e.preventDefault();
+        setShowTutorial(true);
       }
       // ?: Show shortcuts help
       if (e.key === '?' && !ctrl && !e.metaKey) {
@@ -1541,6 +1550,15 @@ const DEFAULT_CATEGORIES = [
           </button>
         </div>
         <ViewTabs view={view} onView={setView} />
+        <button
+          type="button"
+          className="btn btn-sm btn-ghost toolbar-tutorial-btn"
+          onClick={() => setShowTutorial(true)}
+          title="Tutoriel de l'onglet (F1)"
+          aria-label="Ouvrir le tutoriel de l'onglet"
+        >
+          <Icon name="info" size={14} /> Tutoriel
+        </button>
       </div>
 
       <div className="view-scroll">
@@ -3032,6 +3050,8 @@ const DEFAULT_CATEGORIES = [
         <InsightsHubRoute habits={habits} checkIns={allCheckIns} onView={(newView) => setView(newView)} />
       ) : view === 'achievements' ? (
         <AchievementsView />
+      ) : view === 'wrapped' ? (
+        <YearWrappedView />
       ) : view === 'settings' ? (
         <SettingsView
           darkMode={darkMode}
@@ -3531,6 +3551,13 @@ const DEFAULT_CATEGORIES = [
       {/* Shortcuts help modal */}
       {showShortcuts && (
         <ShortcutsHelp onClose={() => setShowShortcuts(false)} />
+      )}
+      {showTutorial && (
+        <TabTutorial
+          view={view}
+          onClose={() => setShowTutorial(false)}
+          onNavigate={(v) => { setView(v); setShowTutorial(false); }}
+        />
       )}
 
       {/* Per-day check-in note popup */}
