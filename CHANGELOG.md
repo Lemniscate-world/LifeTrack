@@ -2,6 +2,28 @@
 
 All notable changes to LifeTrack are documented in this file.
 
+## [Unreleased] - 2026-12-31
+
+### Added
+- **Research Hub (28 DOI-verified papers)**: habit formation curve, weekly progress feedback, evening phone ritual, N-of-1 experiments with pre-registered criteria, private control compass and evidence library.
+- **JITAI nudges & compassionate recovery**: timely predictor-based micro-actions and shame-free "never miss twice" fallback.
+- **Chaos transient events**: one-off shocks with exponential decay, learned half-life from emotional check-ins, reusable event memory and clean card layout.
+- **Editable chaos dimensions**: rename, add custom dimensions, hide/restore defaults; deletion cleans linked content.
+- **WOOP / MCII** guided plans and contextual cues on habits.
+- **SOS urge tools**: EMA trigger/emotion labels, imaginal retraining and ACT prompts.
+- **BCT labels** on AI suggestions and **SDT need badges** on medal families.
+
+### Changed
+- README and version manifest aligned with current app scope and version sources.
+
+### Fixed
+- Removed unrelated `Goblin Study` files from the LifeTrack repository (moved outside the repo).
+- Renamed chaos dimension names now survive load/sanitize.
+
+### Removed
+- Unrelated study assets accidentally tracked in LifeTrack (`Goblin Study/`).
+
+
 ## [Unreleased] - Psychologie des plans : acquisition vs abstinence (2026-08-22)
 
 ### Added
