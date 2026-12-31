@@ -18,7 +18,8 @@ No telemetry, no cloud account: all data stays on the device and can be exported
 - **Principles & routines**: daily held/violated principles, typed events, if-then shields and step-by-step routines.
 - **Transient events** (e.g. "Rejet amoureux"): one-off shocks whose pressure decays exponentially; half-life is learned from emotional check-ins with a documented prior fallback.
 - **Reusable event memory**: previous events keep their label/impact and can be re-applied in one click.
-- **Boosts**: one-shot relief actions with a 7-day effect.
+- **Boosts**: one-shot relief actions with a 7-day effect, persisted locally and restored through backup/import.
+- **Deletable principles**: removed principles and their routines stay deleted across restarts and imports; default examples are only seeded once on fresh installs.
 
 ### Emotional processing
 - Event tracking with per-emotion intensities and daily quick check-ins.
@@ -40,18 +41,20 @@ No telemetry, no cloud account: all data stays on the device and can be exported
 - **AI suggestions** (optional): uses your configured provider to propose priorities labelled with Behaviour Change Techniques (BCT, Michie taxonomy).
 
 ### Motivation & progress
+- **Year Wrapped**: a 100% local annual recap — check-ins, active days, best streak, top habits, monthly rhythm, mood/energy averages, emotional events, boosts and highlights.
 - Data-derived XP, levels, medals and personas (no stored points).
 - Weekly boss, combos, resilience shields and SDT mapping on medal families (autonomy / competence / relatedness).
 - N-of-1 experiments and automatic achievements.
 
 ### Reliability & data
+- **Per-tab tutorials**: step-by-step help for every tab via the toolbar « Tutoriel » button or F1.
 - Rolling local backups, checksums, storage diagnostics and JSON/CSV export/import.
 - FNV-1a protected localStorage envelopes + filesystem backup.
 - Dark mode, themes and reduced-motion support.
 
 ## Install
 
-Download the latest desktop installers from [GitHub Releases](https://github.com/Lemniscate-world/LifeTrack/releases) (`*-setup.exe` or `.msi`).
+Download the latest desktop installers from [GitHub Releases](https://github.com/Hackin-Life-X/LifeTrack/releases) (`*-setup.exe` or `.msi`).
 
 Local build (Windows):
 
