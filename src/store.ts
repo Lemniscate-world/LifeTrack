@@ -942,6 +942,7 @@ function sanitizePreferences(raw: unknown): UserPreferences {
       ? Math.max(0, Math.min(100, p.depressionAlertThreshold)) : 70,
     outingGuardSeeded: p.outingGuardSeeded === true,
     depressionProtocolSeeded: p.depressionProtocolSeeded === true,
+    principleSeedsSeeded: p.principleSeedsSeeded === true,
     wellbeingNewSeen: p.wellbeingNewSeen === true,
     lastPrincipleResetDay: typeof p.lastPrincipleResetDay === 'string' ? p.lastPrincipleResetDay : '',
     principleMorningReminder: p.principleMorningReminder === false ? false : true,
@@ -5329,7 +5330,8 @@ export function mergeChaosDimensions(stored: ChaosDimension[]): ChaosDimension[]
 
 export function getChaosDimensions(): ChaosDimension[] {
   const defaults = getDefaultChaosDimensions();
-  if (!data.chaosDimensions || data.chaosDimensions.length === 0) {
+  const hadStoredDimensions = Array.isArray(data.chaosDimensions) && data.chaosDimensions.length > 0;
+  if (!hadStoredDimensions) {
     data.chaosDimensions = defaults;
   } else {
     // Self-heal: if any default dimension is missing from persisted data
@@ -5341,35 +5343,41 @@ export function getChaosDimensions(): ChaosDimension[] {
       data.chaosDimensions = mergeChaosDimensions(data.chaosDimensions);
     }
   }
-  // Migration: restore lost Startup principle "No LLM or models with 55+ Intelligence" +75% daily (manual check)
-  // Idempotente : id fixe + garde par label (l'ancien randomUUID recréait un
-  // doublon invisible à chaque passage et à chaque réimport de backup).
+  // One-shot historical seeds. Previously these two principles were re-added
+  // on EVERY read whenever they were missing, so deleting them was impossible.
+  // Now they are seeded once on fresh installs only; an existing install whose
+  // user already deleted them keeps them deleted forever.
+  const prefs = getPreferences();
+  const seedOnce = prefs.principleSeedsSeeded !== true;
+  if (seedOnce) {
+    data.preferences = { ...prefs, principleSeedsSeeded: true };
+    scheduleSave(data);
+  }
+  // Seed: Startup principle "No LLM or models with 55+ Intelligence" +75%.
   const STARTUP_NO_LLM_ID = 'startup-no-llm-55';
   const STARTUP_NO_LLM_LABEL = 'No LLM or models with 55+ Intelligence';
   const startup = data.chaosDimensions.find((d) => d.id === 'startup');
   if (startup) {
     startup.triggers = dedupeChaosTriggers(startup.triggers);
-    const wanted = normalizeTriggerLabel(STARTUP_NO_LLM_LABEL);
     for (const t of startup.triggers) {
       if (!t.kind) t.kind = 'violation';
     }
-    if (!startup.triggers.some((t) => normalizeTriggerLabel(t.label) === wanted)) {
+    const wanted = normalizeTriggerLabel(STARTUP_NO_LLM_LABEL);
+    if (seedOnce && !hadStoredDimensions && !startup.triggers.some((t) => normalizeTriggerLabel(t.label) === wanted)) {
       startup.triggers.push({ id: STARTUP_NO_LLM_ID, label: STARTUP_NO_LLM_LABEL, weight: 75, active: true, kind: 'violation' });
-      scheduleSave(data);
     }
   }
   // Seed: Energy principle "Pas de café après 14h" +25% with si-alors shield.
-  // Idempotent: fixed id + normalized-label guard (same pattern as startup).
   const COFFEE_PRINCIPLE_ID = 'energy-no-coffee-after-14h';
   const COFFEE_PRINCIPLE_LABEL = 'Pas de café après 14h';
   const energy = data.chaosDimensions.find((d) => d.id === 'energy');
   if (energy) {
     energy.triggers = dedupeChaosTriggers(energy.triggers);
-    const wantedCoffee = normalizeTriggerLabel(COFFEE_PRINCIPLE_LABEL);
     for (const t of energy.triggers) {
       if (!t.kind) t.kind = 'violation';
     }
-    if (!energy.triggers.some((t) => normalizeTriggerLabel(t.label) === wantedCoffee)) {
+    const wantedCoffee = normalizeTriggerLabel(COFFEE_PRINCIPLE_LABEL);
+    if (seedOnce && !hadStoredDimensions && !energy.triggers.some((t) => normalizeTriggerLabel(t.label) === wantedCoffee)) {
       energy.triggers.push({
         id: COFFEE_PRINCIPLE_ID,
         label: COFFEE_PRINCIPLE_LABEL,
@@ -5378,7 +5386,6 @@ export function getChaosDimensions(): ChaosDimension[] {
         kind: 'temptation',
         ifThen: { cue: 'envie de café après 14h', action: 'thé + marche 5 min' },
       });
-      scheduleSave(data);
     }
   }
   // Migration: strip legacy emoji from the seeded depression-protocol anchor.

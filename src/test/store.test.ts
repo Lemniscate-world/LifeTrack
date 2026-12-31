@@ -672,15 +672,12 @@ describe('Chaos Tracker', () => {
   });
 
   it('resetChaos restores defaults (empty triggers)', () => {
-    // After reset, all dimensions have empty triggers — except `startup` and
-    // `energy`, whose seeded principles are re-added once by migration.
+    // resetChaos is an explicit wipe: seeded principles must NOT resurrect.
     resetChaos();
     const fresh = getChaosDimensions();
     expect(fresh).toHaveLength(11);
     for (const d of fresh) {
-      if (d.id === 'startup') expect(d.triggers.map(t => t.label)).toEqual(['No LLM or models with 55+ Intelligence']);
-      else if (d.id === 'energy') expect(d.triggers.map(t => t.label)).toEqual(['Pas de café après 14h']);
-      else expect(d.triggers).toEqual([]);
+      expect(d.triggers).toEqual([]);
     }
   });
 

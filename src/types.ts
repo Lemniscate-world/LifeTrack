@@ -866,6 +866,10 @@ export interface UserPreferences {
   // deletions are respected).
   outingGuardSeeded?: boolean; // "Sortie sociale impromptue" principle on Structural
   depressionProtocolSeeded?: boolean; // "Protocole jour dépression" routine
+  // One-shot migration flag for the two historical seeded principles
+  // (startup "No LLM…" + energy "Pas de café après 14h"). Once stamped, a
+  // deleted seed never comes back.
+  principleSeedsSeeded?: boolean;
   // Principles day-state: last YYYY-MM-DD the active flags were reset.
   lastPrincipleResetDay?: string;
   // Default chaos dimensions hidden by the user (they stay restorable).

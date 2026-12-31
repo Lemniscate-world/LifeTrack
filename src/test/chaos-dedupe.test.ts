@@ -1,7 +1,8 @@
 // Anti-doublons chaos : migration idempotente + dedupe par label (Vitest).
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
-  resetStore, getChaosDimensions, addChaosTrigger,
+  resetStore, getChaosDimensions, addChaosTrigger, deleteChaosTrigger,
+  addRoutine, getRoutinesForTrigger, exportAllData, flushSave,
   normalizeTriggerLabel, dedupeChaosTriggers,
 } from '../store';
 
@@ -28,6 +29,33 @@ describe('migration Startup idempotente', () => {
     startup.triggers.push({ id: 'vieux-id-aleatoire', label: 'no llm OR MODELS with 55+ intelligence', weight: 75, active: true });
     const cleaned = getChaosDimensions().find((d) => d.id === 'startup')!;
     expect(cleaned.triggers.filter((t) => normalizeTriggerLabel(t.label).includes('no llm'))).toHaveLength(1);
+  });
+});
+
+describe('suppression des principes seedés (jamais ressuscités)', () => {
+  it('supprimer "Pas de café après 14h" le retire définitivement', () => {
+    const before = getChaosDimensions().find((d) => d.id === 'energy')!;
+    const coffee = before.triggers.find((t) => t.label === 'Pas de café après 14h')!;
+    expect(coffee).toBeTruthy();
+    addRoutine({ triggerId: coffee.id, name: 'Rituel café', steps: [] });
+    expect(deleteChaosTrigger('energy', coffee.id)).toBe(true);
+    // Plusieurs lectures : le seed ne doit jamais revenir.
+    expect(getChaosDimensions().find((d) => d.id === 'energy')!.triggers.some((t) => t.id === coffee.id)).toBe(false);
+    expect(getChaosDimensions().find((d) => d.id === 'energy')!.triggers.some((t) => t.label === 'Pas de café après 14h')).toBe(false);
+    expect(getRoutinesForTrigger(coffee.id)).toHaveLength(0);
+  });
+
+  it('un principe seedé supprimé reste supprimé après export/import', () => {
+    const startup = getChaosDimensions().find((d) => d.id === 'startup')!;
+    const seed = startup.triggers.find((t) => t.id === 'startup-no-llm-55')!;
+    expect(deleteChaosTrigger('startup', seed.id)).toBe(true);
+    const exported = exportAllData();
+    expect(exported.preferences.principleSeedsSeeded).toBe(true);
+    expect(exported.chaosDimensions!.find((d) => d.id === 'startup')!.triggers.some((t) => t.id === seed.id)).toBe(false);
+    // Reload from persisted storage (simule un redémarrage de l'app).
+    flushSave();
+    resetStore();
+    expect(getChaosDimensions().find((d) => d.id === 'startup')!.triggers.some((t) => t.id === seed.id)).toBe(false);
   });
 });
 

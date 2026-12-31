@@ -239,10 +239,10 @@ export default function PrincipleTriggersPanel({
                 Supprimer
               </button>
 
-              {variant === 'full' && routines.length > 0 && (
+              {routines.length > 0 && (
                 <details
                   className="principles-panel-routines"
-                  open={variant === 'full'}
+                  open
                 >
                   <summary className="principles-panel-routines-label">
                     Routines ({routines.length})
@@ -308,7 +308,7 @@ export default function PrincipleTriggersPanel({
                 </details>
               )}
 
-              {variant === 'full' && (isFormOpen ? (
+              {isFormOpen ? (
                 <div className="principles-panel-form">
                   <input
                     placeholder="Nom de la routine (ex. Protocole matin)"
@@ -395,7 +395,7 @@ export default function PrincipleTriggersPanel({
                 >
                   + Routine fixe
                 </button>
-                ))}
+                )}
             </li>
           );
         })}
