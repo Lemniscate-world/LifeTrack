@@ -89,13 +89,13 @@ See [CHANGELOG.md](CHANGELOG.md) for release history and [docs/specs/2026-12-31-
 MIT
 
 <!-- kuro-docs:start -->
-## Project snapshot â€” auto-synced
+## Project snapshot — auto-synced
 
 - **Version** : `0.6.3` (`package.json`)
-- **Stack** : React Â· Vite Â· TypeScript Â· Tauri
-- **Commandes** : `npm test` Â· `npm run lint` Â· `npm run build` Â· `npm run dev` Â· `npm run package`
-- **Docs** : [docs/README.md](docs/README.md) Â· [CHANGELOG.md](CHANGELOG.md)
-- **DerniÃ¨re release** : `v0.2.1` (2026-06-30)
+- **Stack** : React · Vite · TypeScript · Tauri
+- **Commandes** : `npm test` · `npm run lint` · `npm run build` · `npm run dev` · `npm run package`
+- **Docs** : [docs/README.md](docs/README.md) · [CHANGELOG.md](CHANGELOG.md)
+- **Dernière release** : `v0.2.1` (2026-06-30)
 - **Dernier changement** : docs: refresh README + CHANGELOG, remove unrelated Goblin study from repo (2026-12-31)
 
 <!-- kuro-docs:end -->
