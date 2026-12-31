@@ -4,6 +4,7 @@ import {
   resetStore, getChaosDimensions, addChaosBoost, toggleChaosBoost,
   deleteChaosBoost, getChaosBoosts, boostReliefForDimension,
   computeChaosReport, addChaosTrigger, toggleChaosTrigger,
+  flushSave, exportAllData, mergeImportedData,
 } from '../store';
 import { CHAOS_BOOST_RELIEF_DAYS } from '../types';
 
@@ -76,6 +77,46 @@ describe('computeChaosReport avec boosts', () => {
     const report = computeChaosReport().dimensions.find((d) => d.id === 'selfesteem')!;
     expect(report.boosts).toHaveLength(1);
     expect(report.reliefPct).toBe(0);
+  });
+});
+
+describe('persistance des boosts', () => {
+  it('un boost ajouté puis coché survit à un redémarrage (reload localStorage)', () => {
+    const b = addChaosBoost('selfesteem', 'Acheter une veste', 15)!;
+    expect(b).toBeTruthy();
+    toggleChaosBoost(b.id, '2026-12-20');
+    flushSave();
+    resetStore();
+    const restored = getChaosBoosts('selfesteem');
+    expect(restored).toHaveLength(1);
+    expect(restored[0]).toMatchObject({
+      id: b.id,
+      label: 'Acheter une veste',
+      relief: 15,
+      doneAt: '2026-12-20',
+    });
+  });
+
+  it('un boost ajouté seul (sans habitude) est quand même sauvegardé', () => {
+    getChaosDimensions();
+    addChaosBoost('energy', 'Sieste 20 min', 10);
+    flushSave();
+    resetStore();
+    expect(getChaosBoosts('energy').map((b) => b.label)).toEqual(['Sieste 20 min']);
+  });
+
+  it('mergeImportedData restaure les boosts absents (import/backup/réinstallation)', () => {
+    const b = addChaosBoost('selfesteem', 'Acheter une veste', 15)!;
+    toggleChaosBoost(b.id, '2026-12-20');
+    const backup = exportAllData();
+    localStorage.clear();
+    resetStore();
+    expect(getChaosBoosts()).toHaveLength(0);
+    const result = mergeImportedData(backup);
+    expect(result.miscRestored).toBeGreaterThanOrEqual(1);
+    const restored = getChaosBoosts('selfesteem');
+    expect(restored).toHaveLength(1);
+    expect(restored[0]).toMatchObject({ id: b.id, doneAt: '2026-12-20' });
   });
 });
 

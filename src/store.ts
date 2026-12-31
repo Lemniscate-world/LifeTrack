@@ -1973,7 +1973,14 @@ function doSave(d: AppData): void {
   const hasData = d.habits.length > 0 || d.checkIns.length > 0 || d.notes.length > 0
     || (d.urges && d.urges.length > 0) || (d.experiments && d.experiments.length > 0)
     || (d.moods && Object.keys(d.moods).length > 0)
-    || (d.capacities && d.capacities.length > 0);
+    || (d.capacities && d.capacities.length > 0)
+    // Chaos-only data (principles, boosts, events, routines) is real user data
+    // too: never let the empty-data safety net swallow it.
+    || (d.chaosDimensions && d.chaosDimensions.some((dim) => (dim.triggers?.length ?? 0) > 0))
+    || (d.chaosBoosts && d.chaosBoosts.length > 0)
+    || (d.chaosEvents && d.chaosEvents.length > 0)
+    || (d.chaosEventMemory && d.chaosEventMemory.length > 0)
+    || (d.routines && d.routines.length > 0);
   if (!hasData) {
     const existing = readEnvelope(STORAGE_KEY) || readEnvelope(BACKUP_KEY);
     // Also try reading raw legacy format
@@ -4441,6 +4448,55 @@ export function mergeImportedData(raw: unknown): ImportMergeResult {
         miscRestored++;
       }
       data.dismissedRecs = [...have];
+    }
+    // chaosBoosts / chaosEvents / chaosEventMemory / privateChecks:
+    // append-if-missing by id so a backup restore never loses Chaos memory.
+    // Boosts are one-shot relief actions: if the backup knows a completion date
+    // that the live store lacks, gap-fill it (never undo a live completion).
+    if (!Array.isArray(data.chaosBoosts)) data.chaosBoosts = [];
+    {
+      const byId = new Map(data.chaosBoosts.map((b) => [b.id, b]));
+      for (const b of sanitizeChaosBoosts(R.chaosBoosts)) {
+        const cur = byId.get(b.id);
+        if (!cur) {
+          data.chaosBoosts.push(b);
+          byId.set(b.id, b);
+          miscRestored++;
+        } else if (!cur.doneAt && b.doneAt) {
+          cur.doneAt = b.doneAt;
+          miscRestored++;
+        }
+      }
+    }
+    if (!Array.isArray(data.chaosEvents)) data.chaosEvents = [];
+    {
+      const have = new Set(data.chaosEvents.map((e) => e.id));
+      for (const e of sanitizeChaosEvents(R.chaosEvents)) {
+        if (have.has(e.id)) continue;
+        data.chaosEvents.push(e);
+        have.add(e.id);
+        miscRestored++;
+      }
+    }
+    if (!Array.isArray(data.chaosEventMemory)) data.chaosEventMemory = [];
+    {
+      const have = new Set(data.chaosEventMemory.map((m) => m.id));
+      for (const m of sanitizeChaosEventMemory(R.chaosEventMemory, data.chaosEvents)) {
+        if (have.has(m.id)) continue;
+        data.chaosEventMemory.push(m);
+        have.add(m.id);
+        miscRestored++;
+      }
+    }
+    if (!Array.isArray(data.privateChecks)) data.privateChecks = [];
+    {
+      const have = new Set(data.privateChecks.map((c) => c.id));
+      for (const c of sanitizePrivateChecks(R.privateChecks)) {
+        if (have.has(c.id)) continue;
+        data.privateChecks.push(c);
+        have.add(c.id);
+        miscRestored++;
+      }
     }
   }
   result.miscRestored = miscRestored;
