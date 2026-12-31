@@ -9,6 +9,11 @@ on:
     paths:
       - 'docs/**'
       - '.github/workflows/pages.yml'
+  # Auto-merge (enabled via GITHUB_TOKEN) does not emit push workflow runs;
+  # the merged PR closed event still triggers the deploy.
+  pull_request:
+    types: [closed]
+    branches: [master]
   workflow_dispatch:
 
 permissions:
@@ -22,12 +27,15 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.event_name != 'pull_request' || github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: master
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
