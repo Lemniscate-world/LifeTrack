@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import {
   getStorageStatus,
   getMantraSettings,
@@ -14,7 +14,28 @@ import {
 import type { MantraSettings, UserPreferences } from './types';
 import { INSIGHT_RULES_COUNT } from './recommendations';
 import { version as APP_VERSION } from '../package.json';
+import LogoMark from './components/Logo';
 import { ascendantLongitude, signOfLongitude } from './astrology';
+import {
+  birthDateFromPreferences,
+  formatVedicDegree,
+  natalMoonInfo,
+  sadeSatiPhase,
+  vedicTransitsFromMoon,
+  type SadeSatiPhase,
+} from './vedic';
+
+const SADE_SATI_LABELS: Record<Exclude<SadeSatiPhase, 'none'>, string> = {
+  rising: 'Sade Sati — phase montante (Saturne en 12e depuis la Lune)',
+  peak: 'Sade Sati — phase de pic (Saturne sur la Lune natale)',
+  setting: 'Sade Sati — phase descendante (Saturne en 2e depuis la Lune)',
+};
+
+function formatShortDate(d: Date): string {
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  return `${dd}/${mm}/${d.getFullYear()}`;
+}
 
 const THEMES = ['', 'theme-ocean', 'theme-forest', 'theme-sunset', 'theme-rose', 'theme-mono', 'theme-midnight', 'theme-emerald', 'theme-bw'];
 const THEME_LABELS = ['Default', 'Ocean', 'Forest', 'Sunset', 'Rose', 'Mono', 'Midnight', 'Emerald', 'Noir & Blanc'];
@@ -23,13 +44,12 @@ interface SettingsViewProps {
   darkMode: boolean;
   onToggleDarkMode: () => void;
   theme: string;
-   
+
   onSetTheme: (_theme: string) => void;
   onExportJSON: () => void;
   onExportCSV: () => void;
   onImportJSON: () => void;
   onRestoreBackup: () => void;
-  onViewMantras: () => void;
 }
 
 export default function SettingsView({
@@ -41,7 +61,6 @@ export default function SettingsView({
   onExportCSV,
   onImportJSON,
   onRestoreBackup,
-  onViewMantras,
 }: SettingsViewProps) {
   const [mantraSettings, setMantraSettings] = useState<MantraSettings>(getMantraSettings());
   const [storageStatus, setStorageStatus] = useState(getStorageStatus());
@@ -51,6 +70,8 @@ export default function SettingsView({
   const [aiPrefs, setAiPrefs] = useState<UserPreferences>(getPreferences());
   const [aiTesting, setAiTesting] = useState(false);
   const [aiTestResult, setAiTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [freeModels, setFreeModels] = useState<string[] | null>(null);
+  const [freeModelsLoading, setFreeModelsLoading] = useState(false);
 
   // Natal chart (whole-sign houses) — v0.7.0.
   const birthInit = getPreferences();
@@ -69,6 +90,22 @@ export default function SettingsView({
       birthLon: lon !== undefined && Number.isFinite(lon) ? lon : undefined,
     });
   };
+
+  // Vedic transits (gochara) counted from the natal Moon (Chandra Rashi).
+  // Recomputed only when birth data changes; current transits use "now".
+  const vedic = useMemo(() => {
+    const born = birthDateFromPreferences(birthDate, birthTime);
+    if (!born) return null;
+    try {
+      const moon = natalMoonInfo(born);
+      const transits = vedicTransitsFromMoon(moon.sign.index, new Date());
+      const saturn = transits.find((t) => t.body.id === 'saturn');
+      const sadeSati = saturn ? sadeSatiPhase(moon.sign.index, saturn.sign.index) : 'none';
+      return { moon, transits, sadeSati };
+    } catch {
+      return null;
+    }
+  }, [birthDate, birthTime]);
 
   useEffect(() => {
     const update = () => {
@@ -247,6 +284,21 @@ export default function SettingsView({
                 ))}
               </div>
             </div>
+            <div className="settings-row">
+              <span>Archivage auto des fantômes (60j+ d’âge, 45j+ sans coche — toujours restaurable)</span>
+              <label className="mantra-toggle">
+                <input
+                  type="checkbox"
+                  checked={aiPrefs.autoArchiveGhosts !== false}
+                  onChange={(e) => {
+                    const next = { ...aiPrefs, autoArchiveGhosts: e.target.checked };
+                    setAiPrefs(next);
+                    updatePreferences(next);
+                  }}
+                />
+                <span className="mantra-toggle-slider" />
+              </label>
+            </div>
           </div>
         </div>
       )}
@@ -257,8 +309,8 @@ export default function SettingsView({
           <div className="settings-group">
             <h3>AI Provider</h3>
             <p className="settings-hint">
-              Deep Analysis and the Coach use this provider. Auto = OpenRouter when an API key is set,
-              falling back to local Ollama if the cloud is unreachable.
+              Deep Analysis and the Coach use this provider. Auto = clé saisie (OpenCode Go oc_sk_, DeepSeek sk-, OpenRouter sk-or-),
+              sinon clé OpenCode locale détectée automatiquement, sinon Ollama.
             </p>
             <div className="settings-row">
               <span>Provider</span>
@@ -271,8 +323,10 @@ export default function SettingsView({
                   updatePreferences(next);
                 }}
               >
-                <option value="auto">Auto (cloud → Ollama fallback)</option>
-                <option value="openrouter">Cloud (OpenRouter)</option>
+                <option value="auto">Auto (clé saisie / OpenCode local → Ollama)</option>
+                <option value="opencode">OpenCode Go (oc_sk_… ou clé locale OpenCode)</option>
+                <option value="deepseek">DeepSeek direct (platform.deepseek.com)</option>
+                <option value="openrouter">OpenRouter</option>
                 <option value="ollama">Local (Ollama)</option>
               </select>
             </div>
@@ -281,7 +335,7 @@ export default function SettingsView({
               <input
                 type="text"
                 className="settings-text-input"
-                placeholder="deepseek/deepseek-v4-flash (OpenRouter) — ou un modèle Ollama local"
+                placeholder="deepseek-v4.1-flash (OpenCode Go) — deepseek/deepseek-v4-flash (OpenRouter) — ou un modèle Ollama"
                 list="lifetrack-models"
                 value={aiPrefs.aiModel ?? ''}
                 onChange={(e) => {
@@ -291,23 +345,56 @@ export default function SettingsView({
                 }}
               />
               <datalist id="lifetrack-models">
-                <option value="deepseek/deepseek-v4-flash">DeepSeek V4 Flash (défaut cloud)</option>
-                <option value="deepseek/deepseek-chat">DeepSeek Chat</option>
-                <option value="openai/gpt-4o-mini">GPT-4o mini</option>
-                <option value="anthropic/claude-3.7-sonnet">Claude Sonnet</option>
-                <option value="meta-llama/llama-3.3-70b-instruct">Llama 3.3 70B</option>
+                <option value="deepseek-v4.1-flash">OpenCode Go — DeepSeek V4.1 Flash (défaut)</option>
+                <option value="deepseek-v4-pro">OpenCode Go — DeepSeek V4 Pro</option>
+                <option value="glm-5.3-flash">OpenCode Go — GLM-5.3 Flash</option>
+                <option value="kimi-k3">OpenCode Go — Kimi K3</option>
+                <option value="claude-haiku-5-5">OpenCode Go — Claude Haiku 5.5</option>
+                <option value="deepseek/deepseek-v4-flash">DeepSeek V4 Flash (défaut OpenRouter / DeepSeek)</option>
+                <option value="deepseek/deepseek-chat">DeepSeek Chat (OpenRouter / DeepSeek)</option>
+                {(freeModels ?? ['openai/gpt-4o-mini', 'anthropic/claude-3.7-sonnet', 'meta-llama/llama-3.3-70b-instruct:free']).map((m) => (
+                  <option key={m} value={m} />
+                ))}
               </datalist>
             </div>
+            <div className="settings-row">
+              <span>Modèles gratuits</span>
+              <button
+                className="btn btn-secondary"
+                disabled={freeModelsLoading}
+                onClick={async () => {
+                  setFreeModelsLoading(true);
+                  try {
+                    const isTauriEnv = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+                    if (!isTauriEnv) throw new Error('Requires the desktop app.');
+                    const { invoke } = await import('@tauri-apps/api/core');
+                    const ids = await invoke<string[]>('list_free_models', { apiKey: aiPrefs.aiApiKey || null });
+                    setFreeModels(ids);
+                  } catch {
+                    setFreeModels([]);
+                  } finally {
+                    setFreeModelsLoading(false);
+                  }
+                }}
+              >
+                {freeModelsLoading ? 'Chargement…' : '🔎 Découvrir les modèles gratuits OpenRouter'}
+              </button>
+              <span className="settings-hint">
+                {freeModels
+                  ? `${freeModels.length} modèles gratuits trouvés — ils remplissent la liste déroulante du champ Model. En Auto, l'app essaie déjà ces modèles gratuits en secours si le modèle payant est hors quota ou retiré.`
+                  : 'Interroge le catalogue OpenRouter en direct et remplit la liste du champ Model avec les modèles « :free » du moment.'}
+              </span>
+            </div>
             <p className="settings-hint">
-              ✨ Modèle cloud par défaut : <strong>DeepSeek V4 Flash</strong> (laisse le champ vide pour l'utiliser).
-              Tu peux aussi typer n'importe quel id OpenRouter / Ollama.
+              ✨ Laisse le champ Model vide : OpenCode Go → <strong>deepseek-v4.1-flash</strong>, clé DeepSeek directe → <strong>deepseek-chat</strong>, clé OpenRouter → <strong>DeepSeek V4 Flash</strong>.
+              En Auto, le préfixe de la clé (oc_sk_… vs sk-or-… vs sk-…) choisit le bon endpoint.
             </p>
             <div className="settings-row">
               <span>API key</span>
               <input
                 type="password"
                 className="settings-text-input"
-                placeholder="sk-or-… (OpenRouter)"
+                placeholder="oc_sk_… (OpenCode) · sk-or-… (OpenRouter) · sk-… (DeepSeek) — vide = OpenCode local"
                 value={aiPrefs.aiApiKey ?? ''}
                 onChange={(e) => {
                   const next = { ...aiPrefs, aiApiKey: e.target.value };
@@ -318,6 +405,22 @@ export default function SettingsView({
             </div>
             <p className="settings-hint">
               🔒 The key is stored only on your machine and is only sent to the provider you chose.
+              {(() => {
+                const key = (aiPrefs.aiApiKey || '').trim();
+                const provider = aiPrefs.aiProvider ?? 'auto';
+                if (!key) {
+                  if (provider === 'opencode' || provider === 'auto') {
+                    return ' Aucune clé saisie : LifeTrack réutilise automatiquement la clé OpenCode locale (~/.local/share/opencode/auth.json) si elle existe, sinon Ollama.';
+                  }
+                  return ' Aucune clé saisie : le cerveau restera local (Ollama).';
+                }
+                const endpoint = key.startsWith('oc_sk_')
+                  ? 'OpenCode Go (inference/go)'
+                  : key.startsWith('sk-or-')
+                    ? 'OpenRouter (sk-or-…)'
+                    : 'DeepSeek direct (platform.deepseek.com)';
+                return ` 🧠 Clé détectée → endpoint utilisé : ${endpoint}`;
+              })()}
             </p>
           </div>
 
@@ -445,6 +548,20 @@ export default function SettingsView({
                 onChange={(e) => handleMantraSetting('morningTime', e.target.value)}
               />
             </div>
+            <div className="settings-row">
+              <span>🛡️ Principes à tenir</span>
+              <label className="mantra-toggle">
+                <input
+                  type="checkbox"
+                  checked={aiPrefs.principleMorningReminder !== false}
+                  onChange={(e) => {
+                    updatePreferences({ principleMorningReminder: e.target.checked });
+                    setAiPrefs({ ...aiPrefs, principleMorningReminder: e.target.checked });
+                  }}
+                />
+                <span className="mantra-toggle-slider" />
+              </label>
+            </div>
           </div>
 
           <div className="settings-group">
@@ -469,12 +586,24 @@ export default function SettingsView({
                 onChange={(e) => handleMantraSetting('eveningTime', e.target.value)}
               />
             </div>
+            <div className="settings-row">
+              <span>🌙 Principes violés</span>
+              <label className="mantra-toggle">
+                <input
+                  type="checkbox"
+                  checked={aiPrefs.principleEveningReminder !== false}
+                  onChange={(e) => {
+                    updatePreferences({ principleEveningReminder: e.target.checked });
+                    setAiPrefs({ ...aiPrefs, principleEveningReminder: e.target.checked });
+                  }}
+                />
+                <span className="mantra-toggle-slider" />
+              </label>
+            </div>
           </div>
 
           <div className="settings-group">
-            <button className="btn btn-ghost" onClick={onViewMantras}>
-              🧘 Open Mantras Manager →
-            </button>
+            <p className="muted">Vue Mantras supprimée (v0.7) — le bannière quotidienne reste active.</p>
           </div>
         </div>
       )}
@@ -667,7 +796,7 @@ export default function SettingsView({
             <h3>🔯 Thème natal (maisons whole sign)</h3>
             <p className="settings-hint">
               Renseigne ta date, heure et lieu de naissance pour que LifeTrack calcule ton
-              Ascendant et active les <strong>maisons whole sign</strong> dans les Missions
+              Ascendant et active les <strong>maisons whole sign</strong> dans Asto
               (ex: « Mars en Bélier, maison 7 »). Sans thème, les transits restent
               « planète en signe ».
             </p>
@@ -706,6 +835,69 @@ export default function SettingsView({
               <button className="btn btn-sm btn-primary" onClick={saveBirth}>💾 Enregistrer le thème</button>
             </div>
           </div>
+
+          <div className="settings-group">
+            <h3>🕉️ Transits védiques depuis la Lune (gochara)</h3>
+            <p className="settings-hint">
+              Zodiaque sidéral (ayanamsa Lahiri, approximation linéaire). Les maisons sont
+              comptées en whole sign depuis ta <strong>Lune natale</strong> (Chandra Rashi) :
+              même signe que la Lune = maison 1, signe suivant = maison 2, etc.
+            </p>
+            {!vedic ? (
+              <p className="settings-hint">
+                Renseigne ta date de naissance ci-dessus pour calculer ta Lune natale et les
+                transits des neuf grahas.
+              </p>
+            ) : (
+              <>
+                <p className="vedic-moon">
+                  🌙 Lune natale (Chandra Rashi) :{' '}
+                  <strong>{vedic.moon.sign.emoji} {vedic.moon.sign.name} ({vedic.moon.sign.western})</strong>{' '}
+                  {formatVedicDegree(vedic.moon.degreeInSign)} · {vedic.moon.nakshatra.name}{' '}
+                  (pada {vedic.moon.nakshatra.pada}) · ayanamsa Lahiri {vedic.moon.ayanamsa.toFixed(2)}°
+                </p>
+                {vedic.sadeSati !== 'none' && (
+                  <p className="vedic-sade" role="note">
+                    ⚠️ {SADE_SATI_LABELS[vedic.sadeSati]}
+                  </p>
+                )}
+                <div className="vedic-table-wrap">
+                <table className="stats-table vedic-table" aria-label="Transits védiques depuis la Lune">
+                  <thead>
+                    <tr>
+                      <th>Graha</th>
+                      <th>Rashi (signe sidéral)</th>
+                      <th>Degré</th>
+                      <th>Maison / Lune</th>
+                      <th>Gochara</th>
+                      <th>℞</th>
+                      <th>Prochain changement</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {vedic.transits.map((t) => (
+                      <tr key={t.body.id} data-body={t.body.id}>
+                        <td title={t.body.sanskrit}>{t.body.emoji} {t.body.label}</td>
+                        <td>{t.sign.emoji} {t.sign.name} <span style={{ color: 'var(--text-muted)' }}>({t.sign.western})</span></td>
+                        <td>{formatVedicDegree(t.degreeInSign)}</td>
+                        <td>{t.houseFromMoon}{t.houseFromMoon === 1 ? ' (Lune)' : ''}</td>
+                        <td className={t.favorable ? 'vedic-favorable' : 'vedic-unfavorable'}>
+                          {t.favorable ? '✓ favorable' : '—'}
+                        </td>
+                        <td className={t.retrograde ? 'vedic-retro' : ''}>{t.retrograde ? '℞' : '—'}</td>
+                        <td>
+                          {t.nextChange
+                            ? `${formatShortDate(t.nextChange.date)} → ${t.nextChange.toSign.emoji} ${t.nextChange.toSign.name}`
+                            : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                </div>
+              </>
+            )}
+          </div>
         </div>
       )}
 
@@ -714,7 +906,8 @@ export default function SettingsView({
         <div className="settings-panel">
           <div className="settings-group settings-about">
             <div className="about-logo">
-              <span className="about-life">Life</span><span className="about-track">Track</span>
+              <LogoMark size={44} className="about-logo-mark" />
+              <span><span className="about-life">Life</span><span className="about-track">Track</span></span>
             </div>
             <p className="about-version">Version {APP_VERSION}</p>
             <p className="about-desc">
@@ -725,7 +918,7 @@ export default function SettingsView({
               <div><strong>{INSIGHT_RULES_COUNT}</strong> insight rules</div>
               <div><strong>6</strong> mantra domains</div>
               <div><strong>6</strong> backup locations</div>
-              <div><strong>9</strong> themes</div>
+              <div><strong>10</strong> themes</div>
             </div>
             <p className="about-tech">
               Built with React 19 · TypeScript 6 · Tauri 2 · Rust · Vite 8

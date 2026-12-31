@@ -14,6 +14,10 @@ import {
   computeMedals,
   xpInRange,
   compareLastWeeks,
+  comboDays,
+  comboMultiplier,
+  xpTodayWithCombo,
+  resilienceShields,
   personaProgress,
   suggestPersonas,
 } from '../gamification';
@@ -181,12 +185,10 @@ describe('computeMedals', () => {
     expect(medals.find((m) => m.id === 'lever-1')?.earned).toBe(true);
   });
   it('awards the new deep-analysis medals', () => {
-    // 1 negative pattern detected in a note → detective medal.
     const notes: Note[] = [{ id: 'n', habitId: '', content: 'Tout est foutu, je suis totalement ruine', createdAt: '2026-01-02T10:00:00Z' }];
     const moods: Record<string, string> = { '2026-02-10': 'calm' };
     const levers = [{ id: 'l', content: 'Marche', effect: '+ énergie', createdAt: '2026-01-01' }];
     const medals = computeMedals([], [], notes, [], 0, 1, { moods, levers });
-    expect(medals.find((m) => m.id === 'pattern-1')?.earned).toBe(true);
     expect(medals.find((m) => m.id === 'lever-effect')?.earned).toBe(true);
     // Not earned yet: surf nowriteable needs 10 urges at ≥50%.
     expect(medals.find((m) => m.id === 'surf-balance')?.earned).toBe(false);
@@ -291,5 +293,133 @@ describe('suggestPersonas', () => {
     expect(suggestions.some((s) => s.name.includes('Observateur'))).toBe(true);
     expect(suggestions.some((s) => s.name.includes('Surfeur'))).toBe(true);
     expect(suggestions.some((s) => s.name.includes('Ingénieur'))).toBe(true);
+  });
+});
+
+describe('combo & resilience (fun layer)', () => {
+  const NOW = new Date(LARGE_YEAR, 5, 15); // 2026-06-15
+  const dkey = (day: number) => key(6, day);
+
+  it('comboDays counts consecutive active days, tolerating unchecked today', () => {
+    const hs = [habit('a')];
+    const checks = [13, 14].map((d) => ci('a', dkey(d)));
+    expect(comboDays(hs, checks, NOW)).toBe(2); // today (15th) unchecked → alive
+    expect(comboDays(hs, [...checks, ci('a', dkey(15))], NOW)).toBe(3);
+    expect(comboDays(hs, [ci('a', dkey(10))], NOW)).toBe(0); // broken long ago
+    expect(comboDays([], checks, NOW)).toBe(0);
+  });
+
+  it('comboMultiplier pays streaks more (goal-gradient fuel)', () => {
+    expect(comboMultiplier(0)).toBe(1);
+    expect(comboMultiplier(2)).toBe(1);
+    expect(comboMultiplier(3)).toBe(2);
+    expect(comboMultiplier(6)).toBe(2);
+    expect(comboMultiplier(7)).toBe(3);
+    expect(comboMultiplier(100)).toBe(3);
+  });
+
+  it('xpTodayWithCombo multiplies today XP by the combo', () => {
+    const hs = [habit('a', 1)];
+    const checks = [13, 14, 15].map((d) => ci('a', dkey(d)));
+    const r = xpTodayWithCombo(hs, checks, NOW);
+    expect(r.combo).toBe(3);
+    expect(r.mult).toBe(2);
+    expect(r.base).toBeGreaterThan(0);
+    expect(r.total).toBe(r.base * 2);
+  });
+
+  it('resilienceShields counts distinct doux days in the window', () => {
+    const checks: CheckIn[] = [
+      { habitId: 'a', date: dkey(10), completed: true, partial: true, subIds: ['s'] },
+      { habitId: 'a', date: dkey(12), completed: true, partial: true, subIds: ['s'] },
+      { habitId: 'a', date: dkey(13), completed: true },
+      { habitId: 'a', date: '2026-01-01', completed: true, partial: true, subIds: ['s'] },
+    ];
+    expect(resilienceShields(checks, 30, NOW)).toBe(2);
+  });
+
+  it('new resilience medals: phoenix, doux, boss, si-alors, closure', () => {
+    const hs = [
+      { ...habit('pho'), longestGap: 9 },
+      { ...habit('plan'), ifThen: [{ cue: 'tard', action: 'doux' }, { cue: 'x', action: 'y' }, { cue: 'z', action: 'w' }] },
+    ];
+    const checks: CheckIn[] = [
+      ci('pho', dkey(14)), ci('pho', dkey(15)),
+      { habitId: 'a', date: dkey(10), completed: true, partial: true, subIds: ['s'] },
+      { habitId: 'a', date: dkey(11), completed: true, partial: true, subIds: ['s'] },
+      { habitId: 'a', date: dkey(12), completed: true, partial: true, subIds: ['s'] },
+    ];
+    const medals = computeMedals(hs, checks, [], [], 0, 1, { emotionalClosures: 1, now: NOW });
+    const byId = new Map(medals.map((m) => [m.id, m]));
+    expect(byId.get('phoenix')!.earned).toBe(true);
+    expect(byId.get('doux-3')!.earned).toBe(true);
+    expect(byId.get('doux-10')!.earned).toBe(false);
+    expect(byId.get('doux-10')!.progress).toBe(30);
+    expect(byId.get('ifthen-3')!.earned).toBe(true);
+    expect(byId.get('closure-1')!.earned).toBe(true);
+    expect(byId.get('boss-slay')!.earned).toBe(false); // no history → boss alive
+  });
+});
+// --- v0.6.3: life-intelligence medals (projects / experiments) ---
+
+import { computeMedals as cm } from '../gamification';
+import type { Experiment, Project } from '../types';
+
+const proj = (id: string, status: Project['status'], tasks: { done: boolean }[] = [], deadline?: string): Project =>
+  ({
+    id,
+    name: `P-${id}`,
+    status,
+    habitIds: [],
+    tasks: tasks.map((t, i) => ({ id: `${id}-t${i}`, title: `t${i}`, done: t.done, createdAt: '2026-01-01' })),
+    createdAt: '2026-01-01',
+    deadline,
+  }) as Project;
+
+const exp = (id: string, status: Experiment['status'], conclusion = ''): Experiment =>
+  ({ id, title: id, hypothesis: '', startDate: '2026-01-01', endDate: '', linkedHabits: [], linkedMetrics: [], status, conclusion, createdAt: '2026-01-01' }) as Experiment;
+
+describe('life-intelligence medals (projects / N=1)', () => {
+  const base = { urges: [], moods: {}, now: new Date(2026, 0, 15) };
+
+  it('earns project medals only for done projects and counts tasks', () => {
+    const medals = cm([], [], [], [], 0, 1, {
+      ...base,
+      projects: [proj('a', 'done', [{ done: true }, { done: true }]), proj('b', 'active', [{ done: false }])],
+    });
+    const byId = new Map(medals.map((m) => [m.id, m]));
+    expect(byId.get('project-1')?.earned).toBe(true);
+    expect(byId.get('project-3')?.earned).toBe(false);
+    expect(byId.get('project-3')?.progress).toBeCloseTo(33.33, 1);
+    // 2 tasks done total → 25 needed, progress 8
+    expect(byId.get('project-tasks-25')?.earned).toBe(false);
+    // active project without deadline → ship not earned
+    expect(byId.get('project-ship')?.earned).toBe(false);
+  });
+
+  it('earns ship medal for an active project with a deadline', () => {
+    const medals = cm([], [], [], [], 0, 1, {
+      ...base,
+      projects: [proj('a', 'active', [], '2026-12-01')],
+    });
+    expect(medals.find((m) => m.id === 'project-ship')?.earned).toBe(true);
+  });
+
+  it('counts only concluded experiments (completed with written conclusion)', () => {
+    const medals = cm([], [], [], [], 0, 1, {
+      ...base,
+      experiments: [exp('a', 'completed', 'Ça marchait.'), exp('b', 'completed', ''), exp('c', 'active'), exp('d', 'cancelled')],
+    });
+    const byId = new Map(medals.map((m) => [m.id, m]));
+    expect(byId.get('exp-1')?.earned).toBe(true);
+    expect(byId.get('exp-3')?.earned).toBe(false);
+    expect(byId.get('exp-3')?.progress).toBeCloseTo(33.33, 1);
+    expect(byId.get('exp-running')?.earned).toBe(true);
+  });
+
+  it('is a no-op when the context has no projects/experiments', () => {
+    const medals = cm([], [], [], [], 0, 1, base);
+    expect(medals.find((m) => m.id === 'project-1')?.earned).toBe(false);
+    expect(medals.find((m) => m.id === 'exp-1')?.earned).toBe(false);
   });
 });

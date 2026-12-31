@@ -12,15 +12,15 @@
  *   - give personalized life recommendations.
  */
 
-import type { AppData, Habit, CheckIn, CapacityRating, Experiment, UrgeEntry, PatternTrack } from './types';
+import type { AppData, Habit, CheckIn, CapacityRating, Experiment, UrgeEntry } from './types';
 import { computeChaosReport, getAchievementCategories, MOODS } from './store';
+import { pinnedPredictorStats, suggestPredictors } from './predictors';
 import { computeCorrelations } from './correlations';
-import { analyzeNotes } from './obsidian';
 import { computeHabitTrends, moodTrend, WEEKDAY_LABELS } from './timeseries';
 import { computeUrgeInsights } from './urgeInsights';
 import { validateLevers, detectRelapses } from './leverInsights';
-import { NEGATIVE_PATTERNS } from './psychoanalysis';
-import { STEPS } from './patternProgress';
+import { generateInsights } from './recommendations';
+import { checkTimeByHabit, formatCheckTime } from './checkOrder';
 import { todayKey } from './dates';
 
 const MOOD_LABEL: Record<string, string> = Object.fromEntries(MOODS.map((m) => [m.id, m.label]));
@@ -33,27 +33,6 @@ interface HabitSummary {
   currentStreak: number;
   lastCheckIn?: string;
   notes: string[]; // all notes, oldest first
-}
-
-/**
- * Summarize the user's persistent psycho work: which negative patterns are being
- * actively worked on (via journal detection → patternTracks) and at which stage
- * of the 5-step healing journey (identify→understand→counter→integrate→transcend).
- * Lets the AI coach build on the user's progress instead of restarting from zero.
- */
-function summarizePsychoWork(data: AppData): string {
-  const tracks: PatternTrack[] = Array.isArray(data.patternTracks) ? data.patternTracks : [];
-  if (tracks.length === 0) return '  (none yet — patterns appear once journal entries are detected)';
-  const byId = new Map(NEGATIVE_PATTERNS.map((p) => [p.id, p]));
-  const lines = tracks.map((t) => {
-    const p = byId.get(t.patternId);
-    const name = p ? `${p.emoji} ${p.name}` : t.patternId;
-    const step = Math.max(0, Math.min(t.step, STEPS.length - 1));
-    const stage = STEPS[step]?.label ?? '?';
-    const when = t.lastSeen ? ` (dernier passage : ${t.lastSeen})` : '';
-    return `  [${t.seenCount} j] ${name} — étape ${step + 1}/${STEPS.length} (${stage})${when}`;
-  });
-  return lines.join('\n');
 }
 
 function fmtRate(completed: number, total: number): string {
@@ -192,7 +171,7 @@ function summarizeChaos(): string {
   try {
     const report = computeChaosReport();
     const dims = report.dimensions
-      .map((d) => `${d.name}: ${d.pct}%${d.habits.length > 0 ? ` (${d.habits.filter((h) => h.triggered).length}/${d.habits.length} habits in chaos)` : ''}`)
+      .map((d) => `${d.name}: ${d.pct}%${d.habits.length > 0 ? ` (${d.habits.filter((h) => h.triggered).length}/${d.habits.length} habits in chaos)` : ''}${d.principles.length > 0 ? ` [${d.principles.length} principle${d.principles.length > 1 ? 's' : ''} violated: ${d.principles.map((p) => `${p.label} (${p.kind})`).join('; ')}]` : ''}${d.reliefPct > 0 ? ` [-${d.reliefPct}% relief: ${d.activeReliefs.map((b) => b.label).join('; ')}]` : ''}${d.boosts.length > 0 ? ` [${d.boosts.length} boost${d.boosts.length > 1 ? 's' : ''} pending: ${d.boosts.map((b) => `${b.label} (-${b.relief}%)`).join('; ')}]` : ''}${d.events.length > 0 ? ` [${d.events.length} transient event${d.events.length > 1 ? 's' : ''} decaying (half-life ${report.eventHalfLifeDays}d, ${report.eventHalfLifeLearned ? 'learned' : 'prior'}): ${d.events.map((e) => `${e.event.label} +${e.current}% (~${e.daysLeft}d left)`).join('; ')}]` : ''}`)
       .join(', ');
     return `  overall ${report.overallPct}% | ${dims}`;
   } catch {
@@ -351,6 +330,59 @@ function summarizeLeverInsights(data: AppData): string {
   }
 }
 
+/**
+ * Habit network as the AI should read it: nodes (routine slot + declared
+ * causes), established stack edges, and auto-detected pairs. This is what
+ * lets the coach reason in trigger-chains ("colère → clope" vs "pause →
+ * clope") instead of isolated habits.
+ */
+function summarizeNetwork(data: AppData): string {
+  try {
+    const active = (data.habits ?? []).filter((h) => !h.archived);
+    if (active.length === 0) return '  (no active habits)';
+    const byId = new Map(active.map((h) => [h.id, h]));
+    const slots = checkTimeByHabit(active, data.checkIns ?? [], new Date());
+    const lines: string[] = [];
+    for (const h of active) {
+      const parts: string[] = [h.name];
+      const slot = slots.get(h.id);
+      if (slot !== undefined) parts.push(`slot~${formatCheckTime(slot)}`);
+      if (h.causes && h.causes.length > 0) parts.push(`causes: ${h.causes.join('; ')}`);
+      if (h.stackParent && byId.has(h.stackParent)) {
+        parts.push(`stacked-after: ${byId.get(h.stackParent)!.name}`);
+      }
+      lines.push(`  - ${parts.join(' | ')}`);
+    }
+    const edges: string[] = [];
+    for (const h of active) {
+      if (h.stackParent && byId.has(h.stackParent)) {
+        edges.push(`${byId.get(h.stackParent)!.name} → ${h.name} (linked stack)`);
+      }
+    }
+    try {
+      const { recommendations } = generateInsights(active, data.checkIns ?? [], new Date());
+      for (const r of recommendations) {
+        if (edges.length >= 12) break;
+        if (r.kind === 'STACK_SUGGESTION' && r.habitIds.length >= 2) {
+          const child = byId.get(r.habitIds[0])?.name ?? r.habitIds[0];
+          const parent = byId.get(r.habitIds[1])?.name ?? r.habitIds[1];
+          edges.push(`${parent} → ${child} (suggested link: ${r.title})`);
+        } else if (r.kind === 'CORRELATION' && r.habitIds.length >= 2) {
+          const a = byId.get(r.habitIds[0])?.name ?? r.habitIds[0];
+          const b = byId.get(r.habitIds[1])?.name ?? r.habitIds[1];
+          edges.push(`${a} ↔ ${b} (move together: ${r.title})`);
+        }
+      }
+    } catch {
+      /* suggestions are a bonus */
+    }
+    if (edges.length > 0) lines.push('  EDGES: ' + edges.join(' ; '));
+    return lines.join('\n');
+  } catch {
+    return '  (unavailable)';
+  }
+}
+
 function summarizeDataCoverage(data: AppData): string {
   const all = Array.isArray(data.checkIns) ? data.checkIns : [];
   const active = (data.habits ?? []).filter((h) => !h.archived);
@@ -418,6 +450,28 @@ export function buildAiContext(data: AppData): string {
 
   sections.push(`## HABITS (${habits.length} active)\n${habitLines.join('\n')}`);
 
+  const predictorLines: string[] = [];
+  for (const h of data.habits.filter((x) => !x.archived)) {
+    const pinned = pinnedPredictorStats(h, data.habits, data.checkIns ?? []);
+    const suggested = suggestPredictors(h, data.habits, data.checkIns ?? []);
+    if (pinned.length === 0 && suggested.length === 0) continue;
+    const parts: string[] = [];
+    const label = (u: { kind: string; label: string; habitName: string }) =>
+      u.kind === 'sub' ? `${u.habitName} › ${u.label}` : u.label;
+    for (const p of pinned) {
+      parts.push(`pinned ${label(p.unit)}${p.stat?.upliftPct !== null && p.stat?.upliftPct !== undefined ? ` (+${p.stat.upliftPct} pts, n=${p.stat.days})` : ''}`);
+    }
+    for (const s of suggested) {
+      parts.push(`detected ${label(s.unit)} (+${s.upliftPct} pts, n=${s.days})`);
+    }
+    predictorLines.push(`  ${h.name} ← ${parts.join('; ')}`);
+  }
+  if (predictorLines.length > 0) {
+    sections.push(`## SUCCESS PREDICTORS (same-day completion uplift, correlation not proof)\n${predictorLines.join('\n')}`);
+  }
+
+  sections.push(`## HABIT NETWORK (nodes with routine slots + declared causes, stack/suggested edges)\n${summarizeNetwork(data)}`);
+
   sections.push(`## MOODS\n${summarizeMoods(data)}`);
 
   const correlations = (() => {
@@ -458,26 +512,6 @@ export function buildAiContext(data: AppData): string {
 
   sections.push(`## JOURNAL MEMORY (past journal entries, newest first)\n${summarizeJournalMemory(data)}`);
   sections.push(`## JOURNAL LEARNINGS (answered self-questions)\n${summarizeJournalLearnings(data)}`);
-  sections.push(`## PSYCHO PATTERNS IN WORK (progress toward transcending each detected flaw)\n${summarizePsychoWork(data)}`);
-
-  // v0.6.5: free-form Obsidian notes → qualitative themes + habit mentions.
-  const obsidianNotes = (data.obsidianNotes ?? []).map((n) => ({ fileName: n.fileName, content: n.content }));
-  if (obsidianNotes.length > 0) {
-    const ob = analyzeNotes(obsidianNotes, data.habits);
-    const themeLine = ob.themeTotals.length > 0
-      ? ob.themeTotals.map((t) => `${t.label}×${t.count}${t.valence === 'negative' ? ' (⚠ negative)' : t.valence === 'positive' ? ' (positive)' : ''}`).join(', ')
-      : 'none detected';
-    const mentionLine = ob.mentionTotals.length > 0
-      ? ob.mentionTotals.map((m) => `${m.habitName}×${m.count}`).join(', ')
-      : 'none';
-    sections.push(
-      `## OBSIDIAN NOTES (${ob.notes.length} notes, free-form markdown)\n` +
-      `  overall sentiment: ${ob.sentiment > 0 ? `+${ob.sentiment}` : ob.sentiment} (positive hits minus negative hits)\n` +
-      `  themes: ${themeLine}\n` +
-      `  habits mentioned via [[wikilinks]]: ${mentionLine}` +
-      (ob.hardestNotes.length > 0 ? `\n  hardest notes: ${ob.hardestNotes.join(', ')}` : ''),
-    );
-  }
 
 
   const totalCheckIns = Array.isArray(data.checkIns) ? data.checkIns.length : 0;
@@ -485,6 +519,7 @@ export function buildAiContext(data: AppData): string {
   const completedCheckIns = allCheckIns.filter((c) => c.completed).length;
   const withNotes = allCheckIns.filter((c) => c.notes?.length).length;
   sections.push(`## OVERVIEW\n  ${data.habits.length} habits (${habits.length} active), ${totalCheckIns} check-ins (${completedCheckIns} completed), ${(data.notes ?? []).length} standalone notes, ${withNotes} check-ins with notes.`);
+  sections.push('## RESEARCH BASIS\n  Behaviour-change suggestions must name a BCT (Michie et al., 2013) and respect autonomy/competence/relatedness (Ryan & Deci, 2000). No moralizing, no shame after a missed day (Wohl et al., 2010; Neff, 2003). Cite paper DOIs from the ResearchHub only if literally relevant.');
 
   return sections.join('\n\n');
 }

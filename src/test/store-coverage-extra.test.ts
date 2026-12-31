@@ -39,12 +39,12 @@ describe('resetChaos', () => {
     addHabit('Test');
     expect(() => resetChaos()).not.toThrow();
     const dims = getChaosDimensions();
-    expect(dims.length).toBe(7);
+    expect(dims.length).toBe(11);
   });
 });
 
 describe('mergeChaosDimensions — backward compatibility', () => {
-  it('adds new default dimensions (emotional, energy) to old 5-dim data', () => {
+  it('adds new default dimensions (emotional, energy, selfesteem, desire, discipline) to old 5-dim data', () => {
     // Simulate data saved by an older version that only had 5 dimensions.
     const oldData = [
       { id: 'social', name: 'Social', triggers: [] },
@@ -54,9 +54,12 @@ describe('mergeChaosDimensions — backward compatibility', () => {
       { id: 'spiritual', name: 'Spiritual', triggers: [] },
     ];
     const merged = mergeChaosDimensions(oldData);
-    expect(merged).toHaveLength(7);
+    expect(merged).toHaveLength(11);
     expect(merged.map((d) => d.id)).toContain('emotional');
     expect(merged.map((d) => d.id)).toContain('energy');
+    expect(merged.map((d) => d.id)).toContain('selfesteem');
+    expect(merged.map((d) => d.id)).toContain('desire');
+    expect(merged.map((d) => d.id)).toContain('discipline');
   });
 
   it('preserves user triggers on existing dimensions', () => {
@@ -71,7 +74,7 @@ describe('mergeChaosDimensions — backward compatibility', () => {
 
   it('returns full defaults when stored is empty', () => {
     const merged = mergeChaosDimensions([]);
-    expect(merged).toHaveLength(7);
+    expect(merged).toHaveLength(11);
     expect(merged.every((d) => d.triggers.length === 0)).toBe(true);
   });
 });
@@ -99,7 +102,10 @@ describe('mergeImportedData — adds newer chaos dimensions', () => {
     expect(result.chaosDimensionsRestored).toBe(0);
     const dims = getChaosDimensions();
     expect(dims.map((d) => d.id)).toContain('energy');
-    expect(dims).toHaveLength(7);
+    expect(dims.map((d) => d.id)).toContain('selfesteem');
+    expect(dims.map((d) => d.id)).toContain('desire');
+    expect(dims.map((d) => d.id)).toContain('discipline');
+    expect(dims).toHaveLength(11);
   });
 });
 

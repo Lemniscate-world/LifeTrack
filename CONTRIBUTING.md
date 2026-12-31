@@ -5,7 +5,7 @@ Thanks for your interest in contributing!
 ## Setup
 
 ```sh
-git clone https://github.com/Lemniscate-world/LifeTrack.git
+git clone https://github.com/Hackin-Life-X/LifeTrack.git
 cd LifeTrack
 npm install
 npm run desktop    # dev mode with hot reload
@@ -16,7 +16,7 @@ Requirements: Node.js 22+, Rust 1.77+
 ## Development
 
 ```sh
-npm test           # 113 tests (Vitest + React Testing Library)
+npm test           # Vitest + React Testing Library suite
 npm run lint       # ESLint
 npm run package    # build .exe + .msi installer
 ```

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { resetStore, getPreferences, updatePreferences } from '../store';
+import { resetStore, getPreferences, updatePreferences, getChaosDimensions, addChaosTrigger } from '../store';
 import App from '../App';
 
 beforeEach(() => {
@@ -28,9 +28,9 @@ describe('App component', () => {
     const user = userEvent.setup();
     render(<App />);
     // Need a habit for the grid to render instead of empty state
-    await user.click(screen.getByText('+ New Habit'));
-    await user.type(screen.getByPlaceholderText('Habit name...'), 'Test');
-    await user.click(screen.getByText('Add'));
+    await user.click(screen.getByText('+ Nouvelle habitude'));
+    await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'Test');
+    await user.click(screen.getByText('Ajouter'));
 
     // First day should be "1" and a letter
     expect(screen.getByText('1')).toBeInTheDocument();
@@ -44,15 +44,15 @@ describe('App component', () => {
     render(<App />);
 
     // Click "+ New Habit"
-    const addButton = screen.getByText('+ New Habit');
+    const addButton = screen.getByText('+ Nouvelle habitude');
     await user.click(addButton);
 
     // Type habit name
-    const input = screen.getByPlaceholderText('Habit name...');
+    const input = screen.getByPlaceholderText("Nom de l'habitude...");
     await user.type(input, 'Exercise');
 
     // Click Add
-    const confirmButton = screen.getByText('Add');
+    const confirmButton = screen.getByText('Ajouter');
     await user.click(confirmButton);
 
     // Habit should appear in the grid
@@ -64,9 +64,9 @@ describe('App component', () => {
     render(<App />);
 
     // Add a habit first
-    await user.click(screen.getByText('+ New Habit'));
-    await user.type(screen.getByPlaceholderText('Habit name...'), 'Read');
-    await user.click(screen.getByText('Add'));
+    await user.click(screen.getByText('+ Nouvelle habitude'));
+    await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'Read');
+    await user.click(screen.getByText('Ajouter'));
 
     // Find the first day cell td and click it
     const allTds = document.querySelectorAll('td.col-day');
@@ -147,9 +147,9 @@ describe('App component', () => {
     render(<App />);
 
     // Add a habit
-    await user.click(screen.getByText('+ New Habit'));
-    await user.type(screen.getByPlaceholderText('Habit name...'), 'Gym');
-    await user.click(screen.getByText('Add'));
+    await user.click(screen.getByText('+ Nouvelle habitude'));
+    await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'Gym');
+    await user.click(screen.getByText('Ajouter'));
 
     // Find the goal cell - it should show the goal number
     const goalElement = document.querySelector('.goal-number');
@@ -165,54 +165,28 @@ describe('App component', () => {
     expect(goalInput).not.toBeNull();
   });
 
-  it('switches to Statistics view and shows empty state', async () => {
-    const user = userEvent.setup();
+  it('no longer shows the removed Statistics, Skills and Urges Book tabs', () => {
     render(<App />);
 
-    const statsTab = screen.getByText('Statistics');
-    await user.click(statsTab);
-
-    // Should show empty state since no habits exist
-    expect(screen.getByText('Add habits to see statistics.')).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: /statistics/i })).toBeNull();
+    expect(screen.queryByRole('tab', { name: /skills/i })).toBeNull();
+    expect(screen.queryByRole('tab', { name: /urges/i })).toBeNull();
+    expect(screen.getByRole('tab', { name: 'Chaos' })).toBeInTheDocument();
   });
 
-  it('shows statistics with data after adding a habit and check-in', async () => {
-    const user = userEvent.setup();
-    render(<App />);
-
-    // Add a habit
-    await user.click(screen.getByText('+ New Habit'));
-    await user.type(screen.getByPlaceholderText('Habit name...'), 'Gym');
-    await user.click(screen.getByText('Add'));
-
-    // Toggle today's cell
-    const allTds = document.querySelectorAll('td.col-day');
-    if (allTds.length > 0) {
-      await user.click(allTds[0]);
-    }
-
-    // Switch to stats
-    await user.click(screen.getByText('Statistics'));
-
-    // Should show the habit name in the stats table
-    expect(screen.getAllByText('Gym').length).toBeGreaterThan(0);
-    // Should show the new column headers: Current / Best / Gap
-    expect(screen.getByText('Current')).toBeInTheDocument();
-    expect(screen.getByText('Best')).toBeInTheDocument();
-    expect(screen.getByText('Gap')).toBeInTheDocument();
-  });
-
-  it('can switch back to Grid view from Statistics', async () => {
+  it('switches to Chaos view and back to Grid', async () => {
     const user = userEvent.setup();
     render(<App />);
 
     // Add a habit so grid has content
-    await user.click(screen.getByText('+ New Habit'));
-    await user.type(screen.getByPlaceholderText('Habit name...'), 'Test');
-    await user.click(screen.getByText('Add'));
+    await user.click(screen.getByText('+ Nouvelle habitude'));
+    await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'Test');
+    await user.click(screen.getByText('Ajouter'));
 
-    await user.click(screen.getByText('Statistics'));
-    await user.click(screen.getByText('Grid'));
+    await user.click(screen.getByRole('tab', { name: 'Chaos' }));
+    expect(screen.getByText('Chaos Pressure')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: 'Grid' }));
 
     // Grid should be visible again (day numbers present)
     expect(screen.getByText('1')).toBeInTheDocument();
@@ -222,9 +196,9 @@ describe('App component', () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByText('+ New Habit'));
-    await user.type(screen.getByPlaceholderText('Habit name...'), 'Gym');
-    await user.click(screen.getByText('Add'));
+    await user.click(screen.getByText('+ Nouvelle habitude'));
+    await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'Gym');
+    await user.click(screen.getByText('Ajouter'));
 
     // Compact off by default
     expect(getPreferences().compactGrid).toBeUndefined();
@@ -247,9 +221,9 @@ describe('App component', () => {
     render(<App />);
 
     for (let i = 0; i < 3; i++) {
-      await user.click(screen.getByText('+ New Habit'));
-      await user.type(screen.getByPlaceholderText('Habit name...'), `Habit ${i}`);
-      await user.click(screen.getByText('Add'));
+      await user.click(screen.getByText('+ Nouvelle habitude'));
+      await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), `Habit ${i}`);
+      await user.click(screen.getByText('Ajouter'));
     }
 
     expect(document.querySelector('.table-scroll.compact-grid')).not.toBeNull();
@@ -260,36 +234,36 @@ describe('App component', () => {
     updatePreferences({ compactGrid: true, compactLevel: 2 });
     render(<App />);
 
-    await user.click(screen.getByText('+ New Habit'));
-    await user.type(screen.getByPlaceholderText('Habit name...'), 'Gym');
-    await user.click(screen.getByText('Add'));
+    await user.click(screen.getByText('+ Nouvelle habitude'));
+    await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'Gym');
+    await user.click(screen.getByText('Ajouter'));
 
     expect(document.querySelector('.table-scroll.compact-grid.compact-density-2')).not.toBeNull();
   });
 
   it('shows empty state when no habits exist', () => {
     render(<App />);
-    expect(screen.getByText('No habits yet')).toBeInTheDocument();
+    expect(screen.getByText('Aucune habitude')).toBeInTheDocument();
   });
 
   it('hides empty state after adding a habit', async () => {
     const user = userEvent.setup();
     render(<App />);
-    expect(screen.getByText('No habits yet')).toBeInTheDocument();
+    expect(screen.getByText('Aucune habitude')).toBeInTheDocument();
 
-    await user.click(screen.getByText('+ New Habit'));
-    await user.type(screen.getByPlaceholderText('Habit name...'), 'Gym');
-    await user.click(screen.getByText('Add'));
+    await user.click(screen.getByText('+ Nouvelle habitude'));
+    await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'Gym');
+    await user.click(screen.getByText('Ajouter'));
 
-    expect(screen.queryByText('No habits yet')).not.toBeInTheDocument();
+    expect(screen.queryByText('Aucune habitude')).not.toBeInTheDocument();
   });
 
   it('renames a habit by clicking the name', async () => {
     const user = userEvent.setup();
     render(<App />);
-    await user.click(screen.getByText('+ New Habit'));
-    await user.type(screen.getByPlaceholderText('Habit name...'), 'Old');
-    await user.click(screen.getByText('Add'));
+    await user.click(screen.getByText('+ Nouvelle habitude'));
+    await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'Old');
+    await user.click(screen.getByText('Ajouter'));
 
     // Click the habit name to edit
     await user.click(screen.getByText('Old'));
@@ -303,28 +277,34 @@ describe('App component', () => {
     expect(screen.queryByText('Old')).not.toBeInTheDocument();
   });
 
-  it('archives a habit on hover and click', async () => {
+  it('archives a habit on hover and click (parked, restorable — never lost)', async () => {
     const user = userEvent.setup();
     render(<App />);
-    await user.click(screen.getByText('+ New Habit'));
-    await user.type(screen.getByPlaceholderText('Habit name...'), 'Remove');
-    await user.click(screen.getByText('Add'));
+    await user.click(screen.getByText('+ Nouvelle habitude'));
+    await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'Remove');
+    await user.click(screen.getByText('Ajouter'));
 
     // Archive button appears on hover; click it
     const archiveBtn = document.querySelector('.habit-archive') as HTMLElement;
     expect(archiveBtn).not.toBeNull();
     await user.click(archiveBtn);
 
-    // Habit should be gone (archived)
-    expect(screen.queryByText('Remove')).not.toBeInTheDocument();
+    // Habit is parked (visible, struck through) with a 1-click restore —
+    // archiving must never be a dead end.
+    expect(screen.getByText('Remove')).toBeInTheDocument();
+    expect(document.querySelector('tr.is-archived')).not.toBeNull();
+    const restoreBtn = document.querySelector('.habit-restore') as HTMLElement;
+    expect(restoreBtn).not.toBeNull();
+    await user.click(restoreBtn);
+    expect(document.querySelector('tr.is-archived')).toBeNull();
   });
 
   it('edits goal by clicking the goal number', async () => {
     const user = userEvent.setup();
     render(<App />);
-    await user.click(screen.getByText('+ New Habit'));
-    await user.type(screen.getByPlaceholderText('Habit name...'), 'Gym');
-    await user.click(screen.getByText('Add'));
+    await user.click(screen.getByText('+ Nouvelle habitude'));
+    await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'Gym');
+    await user.click(screen.getByText('Ajouter'));
 
     const goalEl = document.querySelector('.goal-number') as HTMLElement;
     expect(goalEl).not.toBeNull();
@@ -345,9 +325,9 @@ describe('App component', () => {
   it('exports JSON via dropdown', async () => {
     const user = userEvent.setup();
     render(<App />);
-    await user.click(screen.getByText('+ New Habit'));
-    await user.type(screen.getByPlaceholderText('Habit name...'), 'ExportTest');
-    await user.click(screen.getByText('Add'));
+    await user.click(screen.getByText('+ Nouvelle habitude'));
+    await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'ExportTest');
+    await user.click(screen.getByText('Ajouter'));
 
     // Open export dropdown
     const exportBtns = document.querySelectorAll('.btn-icon');
@@ -397,12 +377,12 @@ describe('App component', () => {
     render(<App />);
 
     // Two habits so row index and day-column index cannot coincidentally match
-    await user.click(screen.getByText('+ New Habit'));
-    await user.type(screen.getByPlaceholderText('Habit name...'), 'First');
-    await user.click(screen.getByText('Add'));
-    await user.click(screen.getByText('+ New Habit'));
-    await user.type(screen.getByPlaceholderText('Habit name...'), 'Second');
-    await user.click(screen.getByText('Add'));
+    await user.click(screen.getByText('+ Nouvelle habitude'));
+    await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'First');
+    await user.click(screen.getByText('Ajouter'));
+    await user.click(screen.getByText('+ Nouvelle habitude'));
+    await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'Second');
+    await user.click(screen.getByText('Ajouter'));
 
     // ArrowDown moves focus to the second habit row (day stays on day 1)
     await user.keyboard('{ArrowDown}');
@@ -417,9 +397,9 @@ describe('App component', () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByText('+ New Habit'));
-    await user.type(screen.getByPlaceholderText('Habit name...'), 'Read');
-    await user.click(screen.getByText('Add'));
+    await user.click(screen.getByText('+ Nouvelle habitude'));
+    await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'Read');
+    await user.click(screen.getByText('Ajouter'));
 
     await user.keyboard(' ');
     expect(document.querySelectorAll('.check-icon')).toHaveLength(1);
@@ -435,9 +415,9 @@ describe('App component', () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByText('+ New Habit'));
-    await user.type(screen.getByPlaceholderText('Habit name...'), 'Read');
-    await user.click(screen.getByText('Add'));
+    await user.click(screen.getByText('+ Nouvelle habitude'));
+    await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'Read');
+    await user.click(screen.getByText('Ajouter'));
 
     // Energy label is present
     expect(screen.getByText('Énergie')).toBeInTheDocument();
@@ -461,5 +441,27 @@ describe('App component', () => {
     // Right-click still works as quick -10 (37 → 27)
     await user.pointer({ keys: '[MouseRight]', target: firstDayCell });
     expect(firstDayCell.textContent).toContain('27%');
+  });
+
+  it('shows checkable principles in the grid, quiet when clean', async () => {
+    const user = userEvent.setup();
+    getChaosDimensions();
+    addChaosTrigger('energy', 'No Eggs', 30)!;
+    render(<App />);
+    await user.click(screen.getByText('+ Nouvelle habitude'));
+    await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'Read');
+    await user.click(screen.getByText('Ajouter'));
+    // Held by default → checkbox checked right in the grid.
+    const heldBox = await screen.findByRole('checkbox', { name: /Marquer No Eggs comme violé/ });
+    expect((heldBox as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByText('Principes tenus')).toBeInTheDocument();
+
+    await user.click(heldBox); // uncheck = violated
+    expect(await screen.findByText(/1 principe violé/)).toBeInTheDocument();
+    expect(document.querySelector('.principles-strip:not(.principles-clean)')).not.toBeNull();
+    expect(document.querySelector('.principles-grid-check.is-violated')).not.toBeNull();
+
+    await user.click(screen.getByRole('checkbox', { name: /Marquer No Eggs comme tenu/ })); // re-check = repaired
+    expect(await screen.findByText('Principes tenus')).toBeInTheDocument();
   });
 });

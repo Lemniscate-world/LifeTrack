@@ -14,9 +14,9 @@ beforeEach(() => {
 });
 
 async function addOneHabit(user: ReturnType<typeof userEvent.setup>, name = 'TestHabit') {
-  await user.click(screen.getByText('+ New Habit'));
-  await user.type(screen.getByPlaceholderText('Habit name...'), name);
-  await user.click(screen.getByText('Add'));
+  await user.click(screen.getByText('+ Nouvelle habitude'));
+  await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), name);
+  await user.click(screen.getByText('Ajouter'));
 }
 
 describe('App view tabs', () => {
@@ -24,20 +24,11 @@ describe('App view tabs', () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByText('Statistics'));
-    expect(screen.getByText('Statistics').className).toContain('active');
-
-    await user.click(screen.getByText('History'));
-    expect(screen.getByText('History').className).toContain('active');
-
-    await user.click(screen.getByText('Stacks'));
-    expect(screen.getByText('Stacks').className).toContain('active');
-
     await user.click(screen.getByText('Chaos'));
     expect(screen.getByText('Chaos').className).toContain('active');
 
     await user.click(screen.getByText('Insights'));
-    expect(screen.getByText('Not enough data yet')).toBeInTheDocument();
+    expect(screen.getByText('Pas encore assez de données')).toBeInTheDocument();
 
     await user.click(screen.getByText('Grid'));
     expect(screen.getByText('Grid').className).toContain('active');
@@ -47,7 +38,7 @@ describe('App view tabs', () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(screen.getByText('Insights'));
-    expect(screen.getByText('Go to Grid')).toBeInTheDocument();
+    expect(screen.getByText('Aller à la grille')).toBeInTheDocument();
   });
 });
 
@@ -95,10 +86,11 @@ describe('App month navigation', () => {
     const user = userEvent.setup();
     render(<App />);
     const arrows = document.querySelectorAll('.month-arrow');
-    const initial = screen.getByText(/, 2026/).textContent;
+    // Year-agnostic: December rolls over to January of the next year.
+    const initial = document.querySelector('.month-label')!.textContent;
     // Navigate forward
     await user.click(arrows[1]);
-    const afterNext = screen.getByText(/, 2026/).textContent;
+    const afterNext = document.querySelector('.month-label')!.textContent;
     expect(afterNext).not.toBe(initial);
   });
 });
@@ -106,7 +98,7 @@ describe('App month navigation', () => {
 describe('App empty state', () => {
   it('shows + New Habit in empty state', () => {
     render(<App />);
-    expect(screen.getByText('+ New Habit')).toBeInTheDocument();
+    expect(screen.getByText('+ Nouvelle habitude')).toBeInTheDocument();
   });
 
   it('shows Grid tab active by default', () => {

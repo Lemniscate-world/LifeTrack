@@ -7,10 +7,12 @@
 // notes, challenges) so a reload, import or rollback can never lose progress
 // and no double-bookkeeping is possible.
 
-import type { Capacity, CapacityRating, Challenge, CheckIn, Habit, Lever, Note, Persona, Skill, UrgeEntry } from './types';
+import type { Capacity, CapacityRating, Challenge, CheckIn, Experiment, Habit, Lever, Note, Persona, Project, Skill, UrgeEntry } from './types';
+import { isPartialCheckIn } from './types';
 import { moodRank } from './correlations';
-import { detectNegativePatterns } from './psychoanalysis';
+import { classifyHabitKind } from './deepInsights';
 import { toDateKey, fromDateKey, daysBetween } from './dates';
+import { weeklyBoss, mondayOf } from './boss';
 
 // Reference date for calendar-day offsets (avoids DST 23h/25h day bugs).
 const DAY_ZERO = new Date(2020, 0, 1);
@@ -22,6 +24,8 @@ export const XP_RULES = {
   streakMilestone: 25,  // per full 7-day consecutive run (7, 14, 21, …)
   challenge: 50,        // per completed challenge
   achievement: 20,      // per note tagged as an achievement
+  perfectDay: 50,       // per day EVERY active habit was done (≥2 actives)
+  strongDay: 25,        // per day ≥80% of actives done (≥3 actives, not perfect)
 } as const;
 
 export interface XpBreakdown {
@@ -30,6 +34,8 @@ export interface XpBreakdown {
   streakMilestones: number;
   challenges: number;
   achievements: number;
+  /** Sweep money: perfect-day + strong-day bonuses (see questSweepBonus). */
+  quests: number;
   total: number;
 }
 
@@ -104,6 +110,7 @@ export function computeXp(
 
   const challengeXp = challenges.filter((c) => c.status === 'completed').length * XP_RULES.challenge;
   const achievementXp = notes.filter((n) => n.achievementCategory).length * XP_RULES.achievement;
+  const questsXp = questSweepBonus(habits, checkIns).bonus;
 
   return {
     checkIns: checkInsXp,
@@ -111,8 +118,175 @@ export function computeXp(
     streakMilestones: streakXp,
     challenges: challengeXp,
     achievements: achievementXp,
-    total: checkInsXp + goalDaysXp + streakXp + challengeXp + achievementXp,
+    quests: questsXp,
+    total: checkInsXp + goalDaysXp + streakXp + challengeXp + achievementXp + questsXp,
   };
+}
+
+// --- Quest sweep money: strong days (≥80%) and perfect days (100%) ---
+// Paid into lifetime XP (see computeXp). Minimum sizes keep the economy
+// honest: no farming 50 XP/day with a single habit.
+
+export interface DayRate {
+  date: string;
+  done: number;
+  total: number;
+  rate: number;
+}
+
+/**
+ * Per-day completion across habits that EXISTED that day (createdAt ≤ date),
+ * over the trailing window. Only days with at least one check-in row appear
+ * (a day nobody logged anything can't be a sweep).
+ */
+export function dayCompletionRates(
+  habits: Habit[],
+  checkIns: CheckIn[],
+  windowDays = 730,
+  now: Date = new Date(),
+): DayRate[] {
+  const active = habits.filter((h) => !h.archived);
+  if (active.length === 0) return [];
+  const todayKey = toDateKey(now);
+  const fromTime = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (windowDays - 1)).getTime();
+  const doneByDate = new Map<string, Set<string>>();
+  for (const ci of checkIns) {
+    if (!ci.completed) continue;
+    if (ci.date > todayKey) continue;
+    if (fromDateKey(ci.date).getTime() < fromTime) continue;
+    let s = doneByDate.get(ci.date);
+    if (!s) { s = new Set(); doneByDate.set(ci.date, s); }
+    s.add(ci.habitId);
+  }
+  const activeIds = new Set(active.map((h) => h.id));
+  const createdOn = new Map(active.map((h) => [h.id, (h.createdAt ?? '').slice(0, 10)]));
+  const out: DayRate[] = [];
+  for (const [date, doneSet] of doneByDate) {
+    let total = 0;
+    let done = 0;
+    for (const id of activeIds) {
+      if ((createdOn.get(id) ?? '') > date) continue;
+      total++;
+      if (doneSet.has(id)) done++;
+    }
+    if (total === 0) continue;
+    out.push({ date, done, total, rate: done / total });
+  }
+  return out.sort((a, b) => (a.date < b.date ? -1 : 1));
+}
+
+export interface SweepBonus {
+  strongDays: number;
+  perfectDays: number;
+  bonus: number;
+}
+
+/** All-time sweep money (bounded window): perfect days × 50 + strong × 25. */
+export function questSweepBonus(
+  habits: Habit[],
+  checkIns: CheckIn[],
+  now: Date = new Date(),
+): SweepBonus {
+  let strongDays = 0;
+  let perfectDays = 0;
+  for (const r of dayCompletionRates(habits, checkIns, 730, now)) {
+    if (r.total >= 2 && r.rate === 1) perfectDays++;
+    else if (r.total >= 3 && r.rate >= 0.8) strongDays++;
+  }
+  return {
+    strongDays,
+    perfectDays,
+    bonus: perfectDays * XP_RULES.perfectDay + strongDays * XP_RULES.strongDay,
+  };
+}
+
+// --- Runs, mornings, boss kills (medal fuel) ---
+
+export interface HabitRun {
+  /** Consecutive completed days ending today (or yesterday = still alive). */
+  current: number;
+  best: number;
+}
+
+/** Current + best run for one habit. For avoid-habits this IS the clean run. */
+export function habitRuns(habitId: string, checkIns: CheckIn[], now: Date = new Date()): HabitRun {
+  const days = new Set<number>();
+  for (const c of checkIns) {
+    if (c.habitId !== habitId || !c.completed) continue;
+    days.add(daysBetween(DAY_ZERO, fromDateKey(c.date)));
+  }
+  const sorted = [...days].sort((a, b) => a - b);
+  let best = 0;
+  let run = 0;
+  let prev = -Infinity;
+  for (const t of sorted) {
+    run = t - prev === 1 ? run + 1 : 1;
+    if (run > best) best = run;
+    prev = t;
+  }
+  const todayOff = daysBetween(DAY_ZERO, new Date(now.getFullYear(), now.getMonth(), now.getDate()));
+  let cursor = days.has(todayOff) ? todayOff : todayOff - 1;
+  let current = 0;
+  while (days.has(cursor)) { current++; cursor--; }
+  return { current, best };
+}
+
+/** Distinct dates (trailing window) whose FIRST completed check landed before hourCap. */
+export function morningCheckDays(checkIns: CheckIn[], hourCap = 10, windowDays = 90, now: Date = new Date()): number {
+  const from = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (windowDays - 1));
+  const fromKey = toDateKey(from);
+  const toKey = toDateKey(now);
+  const firstByDate = new Map<string, number>();
+  for (const c of checkIns) {
+    if (!c.completed || !c.checkedAt) continue;
+    if (c.date < fromKey || c.date > toKey) continue;
+    const h = new Date(c.checkedAt).getHours();
+    if (Number.isNaN(h)) continue;
+    const cur = firstByDate.get(c.date);
+    if (cur === undefined || h < cur) firstByDate.set(c.date, h);
+  }
+  let n = 0;
+  for (const h of firstByDate.values()) if (h < hourCap) n++;
+  return n;
+}
+
+/**
+ * Full past weeks (Mon–Sun, before this Monday) slain against adaptive HP:
+ * each week is judged against the median of its own previous 4 weeks
+ * (same rubber-banding as the live boss). Weeks with no reference are
+ * skipped, never counted.
+ */
+export function countSlainWeeks(habits: Habit[], checkIns: CheckIn[], weeksBack = 26, now: Date = new Date()): number {
+  const activeIds = new Set(habits.filter((h) => !h.archived).map((h) => h.id));
+  if (activeIds.size === 0) return 0;
+  const perDate = new Map<string, number>();
+  for (const c of checkIns) {
+    if (!c.completed || !activeIds.has(c.habitId)) continue;
+    perDate.set(c.date, (perDate.get(c.date) ?? 0) + 1);
+  }
+  const monday = mondayOf(now);
+  const damage: number[] = [];
+  for (let w = 1; w <= weeksBack; w++) {
+    let n = 0;
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(monday);
+      d.setDate(d.getDate() - 7 * w + i);
+      n += perDate.get(toDateKey(d)) ?? 0;
+    }
+    damage.push(n);
+  }
+  const med = (xs: number[]): number => {
+    const s = [...xs].sort((a, b) => a - b);
+    const mid = Math.floor(s.length / 2);
+    return s.length % 2 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
+  };
+  let slain = 0;
+  for (let i = 0; i < damage.length; i++) {
+    const older = damage.slice(i + 1, i + 5).filter((n) => n > 0);
+    if (older.length === 0) continue;
+    if (damage[i]! >= Math.max(10, Math.round(med(older)))) slain++;
+  }
+  return slain;
 }
 
 // --- Levels & ranks (classic cumulative XP curve) ---
@@ -184,6 +358,74 @@ export interface MedalContext {
   personas?: Persona[];
   journalCount?: number;
   now?: Date;
+  /** Emotional closure phrases written ("qu'est-ce que ça m'a appris ?"). */
+  emotionalClosures?: number;
+  /** Projects (deliverable-driven): done count feeds medals. */
+  projects?: Project[];
+  /** N=1 experiments: completed-with-conclusion feeds medals. */
+  experiments?: Experiment[];
+  /** Answered reflection questions (the loop observe → question → answer). */
+  reflectionsAnswered?: number;
+}
+
+// --- Combos & resilience (the fun layer on top of XP) ---
+
+/**
+ * Combo days: consecutive days with ≥1 completed check-in, ending today —
+ * or yesterday if today is not checked yet (the combo is still alive).
+ * This is the number the 🔥 badge shows. Pure.
+ */
+export function comboDays(habits: Habit[], checkIns: CheckIn[], now: Date = new Date()): number {
+  const activeIds = new Set(habits.filter((h) => !h.archived).map((h) => h.id));
+  if (activeIds.size === 0) return 0;
+  const doneDays = new Set<string>();
+  for (const c of checkIns) {
+    if (c.completed && activeIds.has(c.habitId)) doneDays.add(c.date);
+  }
+  let combo = 0;
+  const cursor = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (!doneDays.has(toDateKey(cursor))) cursor.setDate(cursor.getDate() - 1);
+  while (doneDays.has(toDateKey(cursor))) {
+    combo++;
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  return combo;
+}
+
+/** Score multiplier from the combo (goal-gradient fuel: streaks pay more). */
+export function comboMultiplier(combo: number): 1 | 2 | 3 {
+  if (combo >= 7) return 3;
+  if (combo >= 3) return 2;
+  return 1;
+}
+
+/** Today's XP (check-ins + goal days) with the combo multiplier applied. */
+export function xpTodayWithCombo(
+  habits: Habit[],
+  checkIns: CheckIn[],
+  now: Date = new Date(),
+): { base: number; mult: 1 | 2 | 3; combo: number; total: number } {
+  const key = toDateKey(now);
+  const base = xpInRange(habits, checkIns, key, key);
+  const combo = comboDays(habits, checkIns, now);
+  const mult = comboMultiplier(combo);
+  return { base, mult, combo, total: base * mult };
+}
+
+/**
+ * Resilience shields: distinct days with a PARTIAL ("doux") validation in
+ * the window. Bad days survived on purpose — the anti-what-the-hell score.
+ */
+export function resilienceShields(checkIns: CheckIn[], windowDays = 30, now: Date = new Date()): number {
+  const from = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (windowDays - 1));
+  const fromKey = toDateKey(from);
+  const toKey = toDateKey(now);
+  const days = new Set<string>();
+  for (const c of checkIns) {
+    if (c.date < fromKey || c.date > toKey) continue;
+    if (isPartialCheckIn(c)) days.add(c.date);
+  }
+  return days.size;
 }
 
 /** Number of days (0..365) that had at least one completed check-in. */
@@ -297,9 +539,18 @@ export function computeMedals(
   const leverCount = (ctx.levers ?? []).length;
   const personaCount = (ctx.personas ?? []).length;
   const journalCount = ctx.journalCount ?? 0;
+  // --- Life-intelligence metrics (v0.6.3): projects, experiments ---
+  const projectsDone = (ctx.projects ?? []).filter((p) => p.status === 'done').length;
+  const projectsActive = (ctx.projects ?? []).filter((p) => p.status === 'active').length;
+  const projectTasksDone = (ctx.projects ?? []).reduce(
+    (s, p) => s + p.tasks.filter((t) => t.done).length, 0,
+  );
+  const experimentsConcluded = (ctx.experiments ?? []).filter(
+    (e) => e.status === 'completed' && e.conclusion.trim().length > 0,
+  ).length;
+  const experimentsActive = (ctx.experiments ?? []).filter((e) => e.status === 'active').length;
 
-  // --- Deep metrics (v0.5.2): patterns, surf rate, mood trajectory, lever effect ---
-  const patternCount = detectNegativePatterns(checkIns, notes, ctx.urges ?? []).length;
+  // --- Deep metrics (v0.5.2): surf rate, mood trajectory, lever effect ---
   const surfRate = urgesLogged > 0 ? surfed / urgesLogged : 0;
   const leverWithEffect = (ctx.levers ?? []).some((l) => Boolean(l.effect));
   // Mood trajectory: average mood rank of the most recent ≤14 logged days vs the
@@ -343,6 +594,37 @@ export function computeMedals(
   const bestStreak = bestStreakAllTime(habits, checkIns);
   const masters = habitMastersCount(habits, checkIns);
   const perfectDay = hasPerfectDay(habits, checkIns);
+
+  // --- Resilience & boss metrics (new fun layer) ---
+  const shields30 = resilienceShields(checkIns, 30, now);
+  const ifThenCount = habits.filter((h) => !h.archived).reduce((s, h) => s + (h.ifThen?.length ?? 0), 0);
+  const closureCount = ctx.emotionalClosures ?? 0;
+  // --- Quest metrics (sweeps, combos, boss kills, clean runs, mornings) ---
+  const sweep = questSweepBonus(habits, checkIns, now);
+  const combo = comboDays(habits, checkIns, now);
+  const slainWeeks = countSlainWeeks(habits, checkIns, 26, now);
+  const bossNow = weeklyBoss(habits, checkIns, now);
+  const morning30 = morningCheckDays(checkIns, 10, 30, now);
+  const morning90 = morningCheckDays(checkIns, 10, 90, now);
+  const reflections = ctx.reflectionsAnswered ?? 0;
+  let bestClean = 0;
+  for (const h of habits) {
+    if (h.archived || classifyHabitKind(h) !== 'avoid') continue;
+    const r = habitRuns(h.id, checkIns, now);
+    if (r.best > bestClean) bestClean = r.best;
+  }
+  // Phoenix: came back (≥1 check in the last 7d) after a ≥7d hole.
+  const weekAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+  const weekAgoKey = toDateKey(weekAgo);
+  const todayKey = toDateKey(now);
+  const phoenix = habits.some((h) => {
+    if (h.archived || (h.longestGap ?? 0) < 7) return false;
+    return checkIns.some((c) => c.habitId === h.id && c.completed && c.date >= weekAgoKey && c.date <= todayKey);
+  });
+  // Last week's boss, judged final (as of last Sunday).
+  const daysSinceMonday = (now.getDay() + 6) % 7;
+  const lastSunday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (daysSinceMonday + 1));
+  const lastBossSlain = weeklyBoss(habits, checkIns, lastSunday).slain;
 
   // Helper to build a tiered "ladder" of medals from a set of thresholds.
   const pct = (got: number, need: number, inverted = false): number => {
@@ -410,10 +692,7 @@ export function computeMedals(
     { id: 'journal-10', name: 'Journaling Habit', emoji: '📓', description: 'Write 10 journal entries', tier: 0, earned: journalCount >= 10, progress: pct(journalCount, 10), category: 'Reflection' },
     { id: 'journal-50', name: 'Deep Journaler', emoji: '🖋️', description: 'Write 50 journal entries', tier: 1, earned: journalCount >= 50, progress: pct(journalCount, 50), category: 'Reflection' },
 
-    // ---- Deep analytics (v0.5.2): patterns, mood trajectory, surf balance ----
-    { id: 'pattern-1', name: 'Détective de soi', emoji: '🕵️', description: 'Repérer 1 schéma négatif dans ses écrits', tier: 0, earned: patternCount >= 1, progress: pct(patternCount, 1), category: 'Reflection' },
-    { id: 'pattern-3', name: 'Cartographe mental', emoji: '🗺️', description: 'Repérer 3 schémas négatifs distincts', tier: 1, earned: patternCount >= 3, progress: pct(patternCount, 3), category: 'Reflection' },
-    { id: 'pattern-6', name: 'Voyageur·se de l\'esprit', emoji: '🧭', description: 'Repérer 6 schémas négatifs distincts', tier: 2, earned: patternCount >= 6, progress: pct(patternCount, 6), category: 'Reflection' },
+    // ---- Deep analytics (v0.5.2): mood trajectory, surf balance ----
     { id: 'surf-balance', name: 'Maître des vagues', emoji: '🏄', description: 'Surfer ≥50% des urges (10 ou plus)', tier: 0, earned: urgesLogged >= 10 && surfRate >= 0.5, progress: pct(surfRate, 0.5), category: 'Urge' },
     { id: 'mood-rising', name: 'Humeur en hausse', emoji: '🌅', description: 'Humeur moyenne récente meilleure que la précédente', tier: 0, earned: moodRising, progress: moodRising ? 100 : 50, category: 'Reflection' },
     { id: 'lever-effect', name: 'Scientifique personnel', emoji: '🔬', description: 'Documenter l\'effet d\'au moins un levier', tier: 0, earned: leverWithEffect, progress: leverWithEffect ? 100 : 50, category: 'Self' },
@@ -437,9 +716,61 @@ export function computeMedals(
     // ---- Milestones from real events (earnedAt) ----
     { id: 'first-steps', name: 'First Steps', emoji: '🚀', description: 'Complete your first check-in', earned: totalCheckIns >= 1, earnedAt: earliestCheckIn, category: 'Milestones' },
     { id: 'first-win', name: 'First Win', emoji: '🏅', description: 'Tag your first achievement', earned: achievementNotes >= 1, earnedAt: earliestAchievement, category: 'Milestones' },
-    { id: 'first-challenge', name: 'First Challenge', emoji: '🎯', description: 'Complete your first challenge', earned: completedChallenges >= 1, earnedAt: earliestChallenge, category: 'Milestones' },
+    { id: 'first-challenge', name: 'First Challenge', emoji: '🎯', description: 'Complete your first challenge', earned: completedChallenges >= 1, progress: pct(completedChallenges, 1), category: 'Mastery' },
     { id: 'first-surf', name: 'First Surf', emoji: '🏄', description: 'Surf your first urge', earned: surfed >= 1, earnedAt: earliestSurf, category: 'Milestones' },
     { id: 'challenge-5', name: '5 Challenges', emoji: '🎖️', description: 'Complete 5 challenges', tier: 0, earned: completedChallenges >= 5, progress: pct(completedChallenges, 5), category: 'Mastery' },
+
+    // ---- Resilience: surviving bad days on purpose ----
+    { id: 'phoenix', name: 'Phénix', emoji: '🔥🐦', description: 'Reprendre après un trou de 7+ jours', tier: 0, earned: phoenix, progress: phoenix ? 100 : 50, category: 'Résilience' },
+    { id: 'doux-3', name: '3 jours doux', emoji: '🌗', description: '3 validations douces sur 30 jours — le streak survit', tier: 0, earned: shields30 >= 3, progress: pct(shields30, 3), category: 'Résilience' },
+    { id: 'doux-10', name: '10 jours doux', emoji: '🌗🌗', description: '10 validations douces sur 30 jours', tier: 1, earned: shields30 >= 10, progress: pct(shields30, 10), category: 'Résilience' },
+    { id: 'boss-slay', name: 'Tueur de boss', emoji: '⚔️', description: 'Blesser à mort le boss de la semaine dernière', tier: 0, earned: lastBossSlain, progress: lastBossSlain ? 100 : 50, category: 'Résilience' },
+    { id: 'ifthen-3', name: 'Stratège si-alors', emoji: '🧭', description: 'Écrire 3 plans si-alors (ils tirent 2× plus)', tier: 0, earned: ifThenCount >= 3, progress: pct(ifThenCount, 3), category: 'Résilience' },
+    { id: 'closure-1', name: 'Faiseur de sens', emoji: '🕊️', description: 'Clore un épisode avec une phrase de sens', tier: 0, earned: closureCount >= 1, progress: pct(closureCount, 1), category: 'Résilience' },
+
+    // ---- Quest: sweeps, perfects, mornings (the daily game) ----
+    { id: 'sweep-10', name: 'Solide', emoji: '🧱', description: '10 journées fortes (≥80% coché)', tier: 0, earned: sweep.strongDays >= 10, progress: pct(sweep.strongDays, 10), category: 'Quest' },
+    { id: 'sweep-50', name: 'Machine à sweeps', emoji: '🌪️', description: '50 journées fortes', tier: 1, earned: sweep.strongDays >= 50, progress: pct(sweep.strongDays, 50), category: 'Quest' },
+    { id: 'perfect-3', name: 'Triple parfait', emoji: '💎', description: '3 journées parfaites (100% coché)', tier: 0, earned: sweep.perfectDays >= 3, progress: pct(sweep.perfectDays, 3), category: 'Quest' },
+    { id: 'morning-7', name: 'Lève-tôt', emoji: '🌅', description: 'Premier coche avant 10h sur 7 jours (30j)', tier: 0, earned: morning30 >= 7, progress: pct(morning30, 7), category: 'Quest' },
+    { id: 'morning-30', name: 'Aubade', emoji: '🐓', description: 'Premier coche avant 10h sur 30 jours (90j)', tier: 1, earned: morning90 >= 30, progress: pct(morning90, 30), category: 'Quest' },
+
+    // ---- Combo: day-after-day presence ----
+    { id: 'combo-14', name: 'Quinzaine', emoji: '🔗', description: '14 jours consécutifs avec ≥1 coche', tier: 0, earned: combo >= 14, progress: pct(combo, 14), category: 'Combo' },
+    { id: 'combo-30', name: 'Mois combo', emoji: '⛓️', description: '30 jours consécutifs avec ≥1 coche', tier: 1, earned: combo >= 30, progress: pct(combo, 30), category: 'Combo' },
+
+    // ---- Boss: weekly fights ----
+    { id: 'boss-streak-3', name: 'Serial Slayer', emoji: '🗡️', description: '3 semaines de boss terrassées d’affilée', tier: 1, earned: bossNow.killStreak >= 3, progress: pct(bossNow.killStreak, 3), category: 'Boss' },
+    { id: 'boss-kills-5', name: 'Chasseur confirmé', emoji: '🏹', description: '5 semaines de boss terrassées (tout temps)', tier: 0, earned: slainWeeks >= 5, progress: pct(slainWeeks, 5), category: 'Boss' },
+    { id: 'boss-kills-12', name: 'Fléau des boss', emoji: '🐉', description: '12 semaines de boss terrassées', tier: 1, earned: slainWeeks >= 12, progress: pct(slainWeeks, 12), category: 'Boss' },
+
+    // ---- Clean runs (abstinence habits): Résilience ----
+    { id: 'clean-7', name: 'Semaine clean', emoji: '🧼', description: '7 jours clean sur une habitude d’évitement', tier: 0, earned: bestClean >= 7, progress: pct(bestClean, 7), category: 'Résilience' },
+    { id: 'clean-30', name: 'Mois clean', emoji: '💠', description: '30 jours clean sur une habitude d’évitement', tier: 1, earned: bestClean >= 30, progress: pct(bestClean, 30), category: 'Résilience' },
+    { id: 'ifthen-1', name: 'Premier plan', emoji: '📍', description: 'Écrire 1 plan si-alors', tier: 0, earned: ifThenCount >= 1, progress: pct(ifThenCount, 1), category: 'Résilience' },
+    { id: 'ifthen-6', name: 'Architecte si-alors', emoji: '🧭', description: 'Écrire 6 plans si-alors', tier: 1, earned: ifThenCount >= 6, progress: pct(ifThenCount, 6), category: 'Résilience' },
+    { id: 'closure-3', name: 'Tisseur de sens', emoji: '🕸️', description: 'Clore 3 épisodes avec une phrase de sens', tier: 1, earned: closureCount >= 3, progress: pct(closureCount, 3), category: 'Résilience' },
+
+    // ---- Volumes & reflection ----
+    { id: 'ci-2500', name: 'Légende du clic', emoji: '🌌', description: 'Log 2500 completed check-ins', tier: 6, earned: totalCheckIns >= 2500, progress: pct(totalCheckIns, 2500), category: 'Consistency' },
+    { id: 'day-365', name: 'Année active', emoji: '🎡', description: 'Log a completed day on 365 distinct days', tier: 3, earned: activeDays >= 365, progress: pct(activeDays, 365), category: 'Consistency' },
+    { id: 'xp-50000', name: '50000 XP', emoji: '💫', description: 'Earn 50000 lifetime XP', tier: 7, earned: xp >= 50000, progress: pct(xp, 50000), category: 'Game' },
+    { id: 'journal-100', name: 'Cent récits', emoji: '📚', description: 'Write 100 journal entries', tier: 2, earned: journalCount >= 100, progress: pct(journalCount, 100), category: 'Reflection' },
+    { id: 'mood-180', name: '180 humeurs', emoji: '🌦️', description: 'Record your mood on 180 days', tier: 3, earned: moodsLogged >= 180, progress: pct(moodsLogged, 180), category: 'Reflection' },
+    { id: 'reflection-1', name: 'Première leçon', emoji: '💡', description: 'Répondre à 1 question du moteur', tier: 0, earned: reflections >= 1, progress: pct(reflections, 1), category: 'Reflection' },
+    { id: 'reflection-5', name: 'Sage', emoji: '🦉', description: 'Répondre à 5 questions du moteur', tier: 1, earned: reflections >= 5, progress: pct(reflections, 5), category: 'Reflection' },
+    { id: 'project-tasks-100', name: 'Machine à livrer', emoji: '🏭', description: '100 tâches de projet terminées', tier: 1, earned: projectTasksDone >= 100, progress: pct(projectTasksDone, 100), category: 'Projets' },
+
+    // ---- Life intelligence (v0.6.3): projects, experiments ----
+    { id: 'project-1', name: 'Bâtisseur', emoji: '🏗️', description: 'Conclure 1 projet (statut done)', tier: 0, earned: projectsDone >= 1, progress: pct(projectsDone, 1), category: 'Projets' },
+    { id: 'project-3', name: 'Sériel', emoji: '📚', description: 'Conclure 3 projets', tier: 1, earned: projectsDone >= 3, progress: pct(projectsDone, 3), category: 'Projets' },
+    { id: 'project-5', name: 'Empire building', emoji: '🌆', description: 'Conclure 5 projets', tier: 2, earned: projectsDone >= 5, progress: pct(projectsDone, 5), category: 'Projets' },
+    { id: 'project-tasks-25', name: 'Exécutant', emoji: '✅', description: '25 tâches de projet terminées', tier: 0, earned: projectTasksDone >= 25, progress: pct(projectTasksDone, 25), category: 'Projets' },
+    { id: 'project-ship', name: 'Livreur', emoji: '🚢', description: 'Avoir un projet actif avec échéance — ship it', tier: 0, earned: projectsActive >= 1 && (ctx.projects ?? []).some((p) => p.status === 'active' && !!p.deadline), progress: projectsActive >= 1 ? 60 : 0, category: 'Projets' },
+    { id: 'exp-1', name: 'Chercheur de soi', emoji: '🧪', description: 'Conclure 1 expérience N=1 avec conclusion écrite', tier: 0, earned: experimentsConcluded >= 1, progress: pct(experimentsConcluded, 1), category: 'N=1' },
+    { id: 'exp-3', name: 'Labo personnel', emoji: '🔬', description: 'Conclure 3 expériences N=1', tier: 1, earned: experimentsConcluded >= 3, progress: pct(experimentsConcluded, 3), category: 'N=1' },
+    { id: 'exp-5', name: 'Méthode scientifique', emoji: '⚗️', description: 'Conclure 5 expériences N=1', tier: 2, earned: experimentsConcluded >= 5, progress: pct(experimentsConcluded, 5), category: 'N=1' },
+    { id: 'exp-running', name: 'En expérimentation', emoji: '🫗', description: 'Garder 1 expérience active en cours', tier: 0, earned: experimentsActive >= 1, progress: experimentsActive >= 1 ? 100 : 0, category: 'N=1' },
   ];
 
   return defs;

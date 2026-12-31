@@ -1,7 +1,7 @@
 {
     "name":  "lifetrack-app",
     "private":  true,
-    "version": "0.6.2",
+    "version": "0.6.3",
     "type":  "module",
     "scripts":  {
                     "dev":  "vite",
@@ -18,7 +18,6 @@
     "dependencies":  {
                          "@hello-pangea/dnd":  "^18.0.1",
                          "@tauri-apps/api":  "^2.11.1",
-                         "@tauri-apps/plugin-dialog":  "^2.7.1",
                          "@tauri-apps/plugin-fs":  "^2.5.1",
                          "astronomy-engine":  "^2.1.19",
                          "react":  "^19.2.6",

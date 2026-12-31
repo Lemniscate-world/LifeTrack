@@ -1,11 +1,18 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import type { Habit, Note, CheckIn, Mantra } from './types';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import type { Habit, Note, CheckIn, Mantra, UserPreferences, Capacity, CapacityRating } from './types';
+import { isPartialCheckIn, MAX_SUB_HABITS, MAX_IF_THEN, MAX_WOOP_TEXT } from './types';
 import { dateKeyFromParts } from './dates';
 import ViewTabs, { type ViewKey } from './components/ViewTabs';
 import {
   getHabits,
+  getArchivedHabits,
   getMonthCheckIns,
+  getMonthCheckInRecords,
+  computeMissedStreak,
   toggleCheckIn,
+  toggleSubCheck,
+  addSubHabit,
+  deleteSubHabit,
   incrementCheckInCount,
   getCheckInCount,
   resetCheckInCount,
@@ -18,6 +25,7 @@ import {
   addHabit,
   updateHabit,
   archiveHabit,
+  unarchiveHabit,
   getNotes,
   addNote,
   deleteNote,
@@ -25,7 +33,10 @@ import {
   tagNoteAchievement,
   exportAllData,
   flushSave,
+  forceSaveNow,
   getStorageStatus,
+  getLastStorageError,
+  clearStorageError,
   getLastSaved,
   undoLastToggle,
   redoLastUndo,
@@ -41,6 +52,11 @@ import {
   diagnoseStorage,
   createUpgradeBackup,
   pruneOldBackups,
+  seedWellbeingDefaults,
+  getDepressionProtocol,
+  toggleRoutineStep,
+  resetRoutineProgress,
+  routineProgress,
   MOODS,
   setMood,
   getMood,
@@ -57,58 +73,48 @@ import {
   getPreferences,
   updatePreferences,
   getActiveChallenges,
-  getFeeds,
-  getProtocols,
-  getIngestedSources,
-  applyFeedIngest,
-  getDismissedRecs,
-  dismissRec,
-  resetDismissedRecs,
+  getEmotionalEvents,
+  getEmotionalChecks,
+  getChaosDimensions,
+  toggleChaosTrigger,
+  autoArchiveGhosts,
 } from './store';
-import { computeStreakStats, computeCompletionRate, computeWeightedScore, trackingStart } from './stats';
-import { Heatmap, Sparkline } from './Heatmap';
-import { HistoryView } from './HistoryView';
-import { StacksView } from './StacksView';
-import SkillsView from './SkillsView';
+import { computeStreakStats, computeCompletionRate, monthlyGoalStreak, monthlyGoalHistory } from './stats';
 import { DraggableHabitRow } from './components/DraggableHabitRow';
-import { CapacitiesSummary } from './components/CapacitiesSummary';
 import { DragDropContext, Droppable } from '@hello-pangea/dnd';
 import './App.css';
 import ChaosView from './ChaosView';
 import AchievementsView from './AchievementsView';
-import MantraView from './MantraView';
+import PrinciplesView from './PrinciplesView';
+import EmotionalProcessingView from './EmotionalProcessingView';
 import SettingsView from './SettingsView';
-import TodayView from './TodayView';
 import ShortcutsHelp from './ShortcutsHelp';
-import YearView from './YearView';
-import ChallengeView from './ChallengeView';
-import ExperimentsView from './ExperimentsView';
-import JournalView from './JournalView';
-import UrgeSurfingView from './UrgeSurfingView';
-import ProjectsView from './ProjectsView';
-import KnowledgeView from './KnowledgeView';
-import ObsidianView from './ObsidianView';
-import MissionsView from './MissionsView';
+import UrgeQuickSos from './components/UrgeQuickSos';
 import CorrelationsView from './CorrelationsView';
-import GainsView from './GainsView';
+import YearWrappedView from './YearWrappedView';
+import TabTutorial from './components/TabTutorial';
 import { playCompletionSound, playLevelUpSound } from './audio';
-import OnboardingHelp from './OnboardingHelp';
-import { buildAiContext } from './aiContext';
-import { parseAiAnalysis, aiAnalysisToInsights, type AiAnalysis, type AiChatMessage } from './aiAnalysis';
 // (Mood view removed — emotional state is tracked via the 'emotional' chaos dimension.)
-import { generateInsights, type Recommendation, type RecKind } from './recommendations';
-import { computeCorrelations } from './correlations';
-import PsychoanalysisView from './PsychoanalysisView';
-import LeversView from './LeversView';
 import { computeXp, levelForXp, rankForLevel } from './gamification';
 import Confetti from './Confetti';
 import { getDailyEntryMantra, todayStr, shouldShowMantraNotification, markMantraNotificationShown, MANTRA_DOMAINS, sendSystemNotification } from './mantras';
+import { buildMorningPrincipleBody, buildEveningPrincipleBody } from './principleReminders';
 import { buildMemoryReminder, buildOnThisDay } from './memories';
-import { runFeedCycle, pickFetcher, enrichWithAi } from './autoIngest';
-import { runAutoMissions } from './missionEngine';
-import { runAutoKnowledge } from './knowledgeEngine';
-import { rotateRecommendations, recKey } from './recRotation';
-import { generateDeepInsights, downloadPlanIcs, type DeepInsight } from './deepInsights';
+import { runAutoAsto } from './astoEngine';
+import { orderHabitsByCheckTime, checkTimeByHabit, formatCheckTime } from './checkOrder';
+import { generateDeepInsights, type DeepInsight } from './deepInsights';
+import InsightsHubView from './InsightsHubView';
+import LogoMark from './components/Logo';
+import Icon from './components/Icon';
+import PredictorEditor from './components/PredictorEditor';
+import { resolvePredictorUnits, unitDoneToday } from './predictors';
+import { computeJitaiSuggestion } from './jitai';
+import { findRecoveryItems, recoveryHeadline, recoveryMessage } from './recovery';
+import { findBedtimeHabit } from './components/BedtimeRitualCard';
+import { getDimensionAccent } from './chaosDimensions';
+import AiSuggestions from './components/AiSuggestions';
+import SuccessPredictorsPanel from './components/SuccessPredictorsPanel';
+import ResearchHub from './components/ResearchHub';
 
 // Detected at module load (window is always present in browser and Tauri).
 // In test environments this is false. Module-level constant is acceptable
@@ -154,6 +160,10 @@ const DEFAULT_CATEGORIES = [
   // nothing — latent bug fixed here.
   const autoRestoreCheckedRef = useRef(false);
   const [habits, setHabits] = useState<Habit[]>([]);
+  // Archived habits: loaded too, otherwise "Voir archivées" shows nothing
+  // and an archived habit becomes unfindable (the No PMO trap).
+  const [archivedHabits, setArchivedHabits] = useState<Habit[]>([]);
+  const allHabits = useMemo(() => [...habits, ...archivedHabits], [habits, archivedHabits]);
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth());
   const [editingHabitId, setEditingHabitId] = useState<string | null>(null);
@@ -164,9 +174,10 @@ const DEFAULT_CATEGORIES = [
   const [newHabitChaosDimension, setNewHabitChaosDimension] = useState<string>('physical');
   const [newHabitChaosImpact, setNewHabitChaosImpact] = useState<number>(50);
   const [newHabitChaosThreshold, setNewHabitChaosThreshold] = useState<number>(2);
+  const [newHabitChaosPerWeek, setNewHabitChaosPerWeek] = useState<number>(7);
   const [checkIns, setCheckIns] = useState<Map<string, Map<number, boolean>>>(new Map());
-  // All check-ins across all months/habits — needed by the Statistics view to
-  // compute lifetime streaks (best, longest gap, etc.).
+  // All check-ins across all months/habits — needed by Insights and helpers.
+  // Used for lifetime streaks, stalled detection and monthly-goal tooltips.
   const [allCheckIns, setAllCheckIns] = useState<CheckIn[]>([]);
   const [darkMode, setDarkMode] = useState(() => {
     // v0.3.2: Read from preferences (survives reinstall), fall back to legacy localStorage
@@ -203,16 +214,95 @@ const DEFAULT_CATEGORIES = [
   const [editingChaosHabitId, setEditingChaosHabitId] = useState<string | null>(null);
   const [editChaosLinks, setEditChaosLinks] = useState<{ dimension: string; impact: number; cause?: string }[]>([{ dimension: 'physical', impact: 50 }]);
   const [editChaosThreshold, setEditChaosThreshold] = useState(2);
+  const [editChaosPerWeek, setEditChaosPerWeek] = useState(7);
   // Stack parent picker (which habit triggers this one)
   const [editingStackParentId, setEditingStackParentId] = useState<string | null>(null);
+  // Success-predictors editor (habits/sub-habits that raise this habit's success rate)
+  const [editingPredictorsHabitId, setEditingPredictorsHabitId] = useState<string | null>(null);
   // Intentions editor (why you do this habit)
   const [editingWhyHabitId, setEditingWhyHabitId] = useState<string | null>(null);
   const [editWhyText, setEditWhyText] = useState('');
+  // Implementation-intention drafts (si-alors) for the open intentions panel
+  const [editIfThenCue, setEditIfThenCue] = useState('');
+  const [editIfThenAction, setEditIfThenAction] = useState('');
+  const [dismissedJitaiDay, setDismissedJitaiDay] = useState(() => {
+    try { return localStorage.getItem('lifetrack-jitai-dismissed') || ''; } catch { return ''; }
+  });
+  const [dismissedRecoveryDay, setDismissedRecoveryDay] = useState(() => {
+    try { return localStorage.getItem('lifetrack-recovery-dismissed') || ''; } catch { return ''; }
+  });
+  const [woopOpenHabitId, setWoopOpenHabitId] = useState<string | null>(null);
+  const [woopDraft, setWoopDraft] = useState({ wish: '', outcome: '', obstacle: '', cue: '', action: '' });
+  const [contextCueDraft, setContextCueDraft] = useState('');
+
+  function handleIfThenAdd(habitId: string) {
+    const cue = editIfThenCue.trim();
+    const action = editIfThenAction.trim();
+    if (!cue || !action) return;
+    const habit = habits.find((h) => h.id === habitId);
+    if (!habit) return;
+    const current = habit.ifThen ?? [];
+    if (current.length >= MAX_IF_THEN) return;
+    updateHabit(habitId, { ifThen: [...current, { cue, action }] });
+    setEditIfThenCue('');
+    setEditIfThenAction('');
+  }
+
+  function handleWoopSave(habitId: string) {
+    const woop = {
+      wish: woopDraft.wish.trim(),
+      outcome: woopDraft.outcome.trim(),
+      obstacle: woopDraft.obstacle.trim(),
+      cue: woopDraft.cue.trim(),
+      action: woopDraft.action.trim(),
+    };
+    if (!woop.wish || !woop.outcome || !woop.obstacle || !woop.cue || !woop.action) return;
+    const habit = habits.find((h) => h.id === habitId);
+    if (!habit) return;
+    const current = habit.ifThen ?? [];
+    const already = current.some((p) => p.cue === woop.cue && p.action === woop.action);
+    const nextIfThen = current.length < MAX_IF_THEN && !already
+      ? [...current, { cue: woop.cue, action: woop.action }]
+      : current;
+    updateHabit(habitId, {
+      woop,
+      ...(nextIfThen.length > 0 ? { ifThen: nextIfThen } : {}),
+    });
+    setWoopDraft({ wish: '', outcome: '', obstacle: '', cue: '', action: '' });
+    setWoopOpenHabitId(null);
+  }
+  // Sub-habits ("sous-coches") expansion + editor
+  const [expandedSubs, setExpandedSubs] = useState<string[]>([]);
+  const [editingSubsHabitId, setEditingSubsHabitId] = useState<string | null>(null);
+  const [newSubText, setNewSubText] = useState('');
+  // Full CheckIn records per habit+month (partial/doux flags + subIds)
+  const [monthRecords, setMonthRecords] = useState<Map<string, Map<number, CheckIn>>>(new Map());
   // v0.3.2: Toggle to display archived habits in the grid
   const [showArchived, setShowArchived] = useState(false);
   // Quick habit search (accent-insensitive) — filters grid rows live
   const [habitSearch, setHabitSearch] = useState('');
   const habitSearchRef = useRef<HTMLInputElement | null>(null);
+  // Grid-first checking: the month table scrolls, so we land on TODAY.
+  const gridScrollRef = useRef<HTMLDivElement | null>(null);
+  // Grid triage filter: with dozens of habits the month table becomes a wall.
+  // 'todo' = not checked today · 'focus' = focus of the month · 'streaks' =
+  // series to protect (≥3j) · 'ghosts' = phantom habits (<25% + 45j old).
+  // Auto-triage: 12+ active habits on the current month opens straight into
+  // 'todo' (the wall is what causes "la flemme dès l'ouverture"). Small
+  // datasets keep 'all' so existing tests/DnD order are untouched.
+  const [gridFilter, setGridFilter] = useState<'all' | 'todo' | 'focus' | 'streaks' | 'ghosts'>('all');
+  // Touched flag is STATE (not a ref): resetting to the raw default ('all')
+  // must still re-render, otherwise the UI stays stuck on auto-triage.
+  const [gridFilterTouched, setGridFilterTouched] = useState(false);
+  const pickGridFilter = (id: typeof gridFilter) => {
+    setGridFilterTouched(true);
+    setGridFilter((cur) => (cur === id ? 'all' : id));
+  };
+  const resetGridFilter = () => {
+    setGridFilterTouched(true);
+    setGridFilter('all');
+    setHabitSearch('');
+  };
   // Undo toast for accidental archive
   const [undoArchive, setUndoArchive] = useState<{ id: string; name: string } | null>(null);
   useEffect(() => {
@@ -220,11 +310,15 @@ const DEFAULT_CATEGORIES = [
     const t = setTimeout(() => setUndoArchive(null), 8000);
     return () => clearTimeout(t);
   }, [undoArchive]);
+  // Auto-triage is DERIVED (not an effect): a big list opens filtered,
+  // never as a wall — until the user picks a filter themselves.
+  // effectiveGridFilter is declared after isCurrentMonth (TDZ order matters).
   const [view, setView] = useState<ViewKey>('grid');
   const [savedMsg, setSavedMsg] = useState('');
   // Shortcuts help + toast
   const [showShortcuts, setShowShortcuts] = useState(false);
-  const [showOnboarding, setShowOnboarding] = useState(false);
+  // Per-tab tutorial modal (toolbar button / F1)
+  const [showTutorial, setShowTutorial] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Gamification: level-up celebration (confetti + toast)
@@ -247,6 +341,14 @@ const DEFAULT_CATEGORIES = [
   // --- Startup: diagnose storage + auto-restore from backup if needed ---
   useEffect(() => {
     diagnoseStorage();
+    try {
+      const seeded = seedWellbeingDefaults();
+      if (seeded.outingGuard || seeded.protocol) {
+        // updatePreferences() inside the seed already notifies subscribers,
+        // which reloads habits/grid — no synchronous setState needed here.
+        console.log('🌱 Seeded wellbeing defaults (user-approved one-shot)');
+      }
+    } catch { /* best-effort: seeds must never block boot */ }
     const restored = restoreFromBackupIfNewer();
     if (restored) {
       console.log('✅ Auto-restored data from backup');
@@ -259,12 +361,18 @@ const DEFAULT_CATEGORIES = [
         if (recovered) {
           console.log('🛟 Recovered data from filesystem backup');
           setHabits(getHabits());
+          setArchivedHabits(getArchivedHabits());
         } else if (attempt < 2) {
           setTimeout(() => tryRecovery(attempt + 1), 3000);
         }
       }).catch(() => { /* best-effort */ });
     };
     tryRecovery(0);
+    // Prune upgrade snapshots EVERY boot (not only when creating): each is a
+    // full ~2MB copy and they piled up to 10+ keys, choking localStorage
+    // quota — which then silently failed ALL envelope writes. Deep file
+    // history (23+ timestamped backups) makes 3 local snapshots plenty.
+    try { pruneOldBackups(3); } catch { /* best-effort */ }
     // Create a pre-upgrade safety snapshot once per day (survives code updates).
     // Check for ANY backup with today's date prefix (keys include HH-MM suffix).
     const todayPrefix = `lifetrack-upgrade-backup-${new Date().toISOString().slice(0, 10)}`;
@@ -274,7 +382,7 @@ const DEFAULT_CATEGORIES = [
       const backupKey = createUpgradeBackup();
       if (backupKey) {
         console.log(`🔒 Daily safety backup: ${backupKey}`);
-        pruneOldBackups(7); // keep rolling 7-day window
+        try { pruneOldBackups(3); } catch { /* best-effort */ }
       }
     }
   }, []);
@@ -388,6 +496,100 @@ const DEFAULT_CATEGORIES = [
     return () => clearInterval(id);
   }, []);
 
+  // Emotional check-in nudge: at 21:00+, once per day, if an active event
+  // still lacks today's intensity check. Opt-out via preferences.
+  useEffect(() => {
+    const checkEmotionalNudge = () => {
+      try {
+        const prefs = getPreferences();
+        if (prefs.emotionalCheckReminder === false) return;
+        const now = new Date();
+        const currentTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+        const today = todayStr();
+        if (prefs.lastEmotionalReminderDate === today || currentTime < '21:00') return;
+        const pending = getEmotionalEvents().filter((e) => {
+          if (e.archived) return false;
+          return !getEmotionalChecks(e.id).some((c) => c.date === today);
+        });
+        if (pending.length === 0) return;
+        const names = pending.slice(0, 2).map((e) => `« ${e.title} »`).join(', ');
+        const more = pending.length > 2 ? ` (+${pending.length - 2})` : '';
+        sendSystemNotification(
+          '💭 Check-in émotionnel',
+          `Pas encore de coche aujourd'hui pour ${names}${more} — 10 secondes pour l'intensité du jour ?`,
+        );
+      } catch { /* ignore */ }
+      try { updatePreferences({ lastEmotionalReminderDate: todayStr() }); } catch { /* ignore */ }
+    };
+    checkEmotionalNudge();
+    const id = setInterval(checkEmotionalNudge, 30000);
+    return () => clearInterval(id);
+  }, []);
+
+  // Principles reminders: morning shield recap + evening repair nudge.
+  // Same schedule as the mantra notifications (no extra time settings).
+  useEffect(() => {
+    const checkPrincipleReminders = () => {
+      try {
+        const prefs = getPreferences();
+        const mantra = getMantraSettings();
+        const morningTime = mantra.morningTime ?? '08:00';
+        const eveningTime = mantra.eveningTime ?? '20:00';
+        const now = new Date();
+        const currentTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+        const today = todayStr();
+        const updates: Partial<UserPreferences> = {};
+
+        if (currentTime >= morningTime) {
+          if (prefs.principleMorningReminder !== false && prefs.lastPrincipleMorningDate !== today) {
+            const items = getChaosDimensions().flatMap((d) =>
+              (d.triggers ?? []).map((t) => ({ dimName: d.name, label: t.label, weight: t.weight, cue: t.ifThen?.cue, action: t.ifThen?.action })),
+            );
+            const body = buildMorningPrincipleBody(items);
+            if (body) sendSystemNotification(`🛡️ Principes à tenir (${items.length})`, body);
+          }
+          updates.lastPrincipleMorningDate = today;
+        }
+        if (currentTime >= eveningTime) {
+          if (prefs.principleEveningReminder !== false && prefs.lastPrincipleEveningDate !== today) {
+            const violated = getChaosDimensions().flatMap((d) =>
+              (d.triggers ?? []).filter((t) => !t.active).map((t) => ({ dimName: d.name, label: t.label, weight: t.weight })),
+            );
+            const body = buildEveningPrincipleBody(violated);
+            if (body) sendSystemNotification(`🌙 Principes violés (${violated.length})`, body);
+          }
+          updates.lastPrincipleEveningDate = today;
+        }
+        if (Object.keys(updates).length > 0) updatePreferences(updates);
+      } catch { /* ignore */ }
+    };
+    checkPrincipleReminders();
+    const id = setInterval(checkPrincipleReminders, 30000);
+    return () => clearInterval(id);
+  }, []);
+
+  // Ghost auto-archive: once a day, dead 45d+ habits are archived.
+  // Never silent: a persistent banner names them with 1-click restore-all
+  // and an opt-out (an 8s toast is not enough for a boot-time action).
+  const [autoArchivedNow, setAutoArchivedNow] = useState<{ id: string; name: string }[] | null>(null);
+  useEffect(() => {
+    const run = () => {
+      try {
+        const done = autoArchiveGhosts();
+        if (done.length > 0) {
+          setAutoArchivedNow((prev) => {
+            const known = new Set((prev ?? []).map((d) => d.id));
+            const fresh = done.filter((d) => !known.has(d.id));
+            return [...(prev ?? []), ...fresh];
+          });
+        }
+      } catch { /* ignore */ }
+    };
+    run();
+    const id = setInterval(run, 30000);
+    return () => clearInterval(id);
+  }, []);
+
   // Auto-check for backup recovery on startup (desktop only, fresh install)
   useEffect(() => {
     if (!isTauri || autoRestoreCheckedRef.current) return;
@@ -434,6 +636,16 @@ const DEFAULT_CATEGORIES = [
       try {
         const { invoke } = await import('@tauri-apps/api/core');
         const allData = exportAllData();
+        // Never persist an effectively empty store over real backups: at boot
+        // the store may not be hydrated yet, and a fresh profile legitimately
+        // has nothing worth snapshotting.
+        const hasContent = allData.habits.length > 0 || allData.checkIns.length > 0
+          || (allData.emotionalEvents ?? []).length > 0 || (allData.journalEntries ?? []).length > 0
+          || (allData.notes ?? []).length > 0;
+        if (!hasContent) {
+          console.debug('Auto-backup skipped: store effectively empty');
+          return;
+        }
         const path = await invoke<string>('auto_backup', { jsonData: JSON.stringify(allData, null, 2) });
         console.debug('Auto-backup saved to', path);
       } catch (e) {
@@ -461,7 +673,7 @@ const DEFAULT_CATEGORIES = [
   }, [theme]);
 
   const themes = ['', 'theme-ocean', 'theme-forest', 'theme-sunset', 'theme-rose', 'theme-mono', 'theme-midnight', 'theme-emerald', 'theme-bw'];
-  const themeLabels = ['Default', 'Ocean', 'Forest', 'Sunset', 'Rose', 'Mono', 'Midnight', 'Emerald', 'Noir & Blanc'];
+  const themeLabels = ['Default', 'Ocean', 'Forest', 'Sunset', 'Rose', 'Mono', 'Midnight', 'Emerald', 'Noir & Blanc', 'Graphes'];
   function cycleTheme() {
     const idx = themes.indexOf(theme);
     setTheme(themes[(idx + 1) % themes.length]);
@@ -479,6 +691,56 @@ const DEFAULT_CATEGORIES = [
   const today = new Date();
   const isCurrentMonth = today.getFullYear() === year && today.getMonth() === month;
   const todayDay = today.getDate();
+
+  // Auto-triage derived value: 12+ active habits on the current month open
+  // straight into 'todo' (the full wall is what causes flemme on arrival).
+  // Stops applying the moment the user touches a filter or searches.
+  const autoTriageOn = !gridFilterTouched && gridFilter === 'all'
+    && isCurrentMonth && habits.filter((h) => !h.archived).length >= 12;
+  const effectiveGridFilter = autoTriageOn ? 'todo' : gridFilter;
+
+  // Minimal grid: with 12+ actives the banners and cell adornments go away
+  // (storage errors and the ménage cure stay). Explicit choice wins.
+  const gridMinimalPref = getPreferences().gridMinimal;
+  const gridMinimal = gridMinimalPref ?? habits.filter((h) => !h.archived).length >= 12;
+
+  // Archived visibility: forced on when nothing is active (otherwise an
+  // all-archived dataset renders an empty grid with no way back).
+  const showArchivedEffective = showArchived || habits.length === 0;
+
+  // Learned check order: rows sort by WHEN you usually check (median
+  // checkedAt, 30d). Undefined pref = auto with 12+ actives; the toggle
+  // below persists an explicit choice. Manual drag needs auto OFF.
+  const gridAutoPref = getPreferences().gridAutoOrder;
+  const gridAutoOn = gridAutoPref ?? habits.filter((h) => !h.archived).length >= 12;
+  const checkTimeMap = useMemo(
+    () => {
+      try { return checkTimeByHabit(allHabits, allCheckIns, new Date()); }
+      catch { return new Map<string, number>(); }
+    },
+    [allHabits, allCheckIns],
+  );
+  const orderedHabits = useMemo(
+    () => {
+      try { return gridAutoOn ? orderHabitsByCheckTime(allHabits, allCheckIns, new Date()) : allHabits; }
+      catch { return allHabits; }
+    },
+    [allHabits, allCheckIns, gridAutoOn],
+  );
+
+  // Grid-first checking: open the month table scrolled on today's column
+  // (not day 1). Manual scrollLeft on the container only — no page jump.
+  useEffect(() => {
+    if (view !== 'grid' || !isCurrentMonth) return;
+    const t = setTimeout(() => {
+      const el = gridScrollRef.current;
+      if (!el) return;
+      const todayCell = el.querySelector('th.col-day.today') as HTMLElement | null;
+      if (!todayCell) return;
+      el.scrollLeft = Math.max(0, todayCell.offsetLeft - el.clientWidth / 2);
+    }, 60);
+    return () => clearTimeout(t);
+  }, [view, gridKey, isCurrentMonth]);
 
   // Global keyboard shortcuts (placed after daysInMonth is defined)
   useEffect(() => {
@@ -503,15 +765,18 @@ const DEFAULT_CATEGORIES = [
         return;
       }
 
-      if (view !== 'grid' || habits.length === 0) return;
+      // Keyboard follows the DISPLAYED order (auto-learned when enabled),
+      // restricted to visible rows (hidden archived habits are skipped).
+      const kbList = showArchivedEffective ? orderedHabits : orderedHabits.filter((hh) => !hh.archived);
+      if (view !== 'grid' || kbList.length === 0) return;
 
-      const habit = habits[Math.min(focusHabitIdx, habits.length - 1)];
+      const habit = kbList[Math.min(focusHabitIdx, kbList.length - 1)];
       if (!habit) return;
 
       if (e.key === 'ArrowLeft') { e.preventDefault(); setKeyboardUsed(true); setFocusDay(Math.max(1, focusDay - 1)); }
       if (e.key === 'ArrowRight') { e.preventDefault(); setKeyboardUsed(true); setFocusDay(Math.min(daysInMonth, focusDay + 1)); }
       if (e.key === 'ArrowUp') { e.preventDefault(); setKeyboardUsed(true); setFocusHabitIdx(Math.max(0, focusHabitIdx - 1)); }
-      if (e.key === 'ArrowDown') { e.preventDefault(); setKeyboardUsed(true); setFocusHabitIdx(Math.min(habits.length - 1, focusHabitIdx + 1)); }
+      if (e.key === 'ArrowDown') { e.preventDefault(); setKeyboardUsed(true); setFocusHabitIdx(Math.min(kbList.length - 1, focusHabitIdx + 1)); }
 
       if (e.key === ' ') {
         e.preventDefault();
@@ -535,7 +800,7 @@ const DEFAULT_CATEGORIES = [
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [view, habits, focusDay, focusHabitIdx, year, month, daysInMonth]);
+  }, [view, orderedHabits, showArchivedEffective, focusDay, focusHabitIdx, year, month, daysInMonth]);
 
   // Global keyboard shortcuts (tab switching, save) — active in all views
   useEffect(() => {
@@ -544,7 +809,8 @@ const DEFAULT_CATEGORIES = [
       // Tab switching: Ctrl+1..9 + Ctrl+0
       if (ctrl && e.key >= '0' && e.key <= '9') {
         e.preventDefault();
-        const tabs: string[] = ['settings', 'today', 'grid', 'stats', 'history', 'year', 'stacks', 'skills', 'insights', 'chaos', 'mantras', 'experiments', 'journal', 'achievements', 'urges', 'psycho', 'projects', 'knowledge', 'obsidian', 'missions'];
+        // Ctrl order = nav order (Statistics, Skills, Urges Book, Stacks removed)
+        const tabs: string[] = ['settings', 'grid', 'insights', 'chaos', 'emotions', 'principles', 'achievements', 'correlations', 'wrapped'];
         const idx = e.key === '0' ? 0 : parseInt(e.key, 10);
         const viewKey = tabs[idx] as typeof view;
         if (viewKey) setView(viewKey);
@@ -575,6 +841,11 @@ const DEFAULT_CATEGORIES = [
           setMonth(now.getMonth());
         }
       }
+      // F1: open the tutorial for the current tab
+      if (e.key === 'F1') {
+        e.preventDefault();
+        setShowTutorial(true);
+      }
       // ?: Show shortcuts help
       if (e.key === '?' && !ctrl && !e.metaKey) {
         const tag = (e.target as HTMLElement).tagName;
@@ -603,17 +874,22 @@ const DEFAULT_CATEGORIES = [
     function update() {
       const h = getHabits();
       setHabits(h);
+      const arch = getArchivedHabits();
+      setArchivedHabits(arch);
       const ci = new Map<string, Map<number, boolean>>();
-      for (const habit of h) {
+      const rec = new Map<string, Map<number, CheckIn>>();
+      for (const habit of [...h, ...arch]) {
         ci.set(habit.id, getMonthCheckIns(habit.id, year, month));
+        rec.set(habit.id, getMonthCheckInRecords(habit.id, year, month));
       }
       setCheckIns(ci);
+      setMonthRecords(rec);
       setNotes(getNotes());
       // Refresh the lifetime check-in cache so Stats view shows fresh records.
       setAllCheckIns(exportAllData().checkIns);
       // Load per-day check-in notes for the current month (for note indicator dots).
       const noteMap = new Map<string, string[]>();
-      for (const habit of h) {
+      for (const habit of [...h, ...arch]) {
         const habitNotes = getMonthCheckInNotes(habit.id, year, month);
         for (const [day, notes] of habitNotes) {
           const dateKey = parseDateStr(year, month, day);
@@ -634,70 +910,11 @@ const DEFAULT_CATEGORIES = [
     return subscribe(update);
   }, [year, month]);
 
-  // --- Permanent automated ingestion loop (v0.6.1) ---
-  // While LifeTrack runs, its curated feeds refresh by themselves on a schedule,
-  // are re-structured by the local AI (best-effort), and enrich the knowledge
-  // library — nothing to paste, nothing to click. Skipped in the test runner so
-  // the suite never touches the network.
-  useEffect(() => {
-    if (import.meta.env?.MODE === 'test') return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setInterval> | null = null;
-
-    const run = async () => {
-      try {
-        if (cancelled) return;
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-        const prefs = getPreferences();
-        if (prefs.autoIngestEnabled === false) return;
-        const feeds = getFeeds().filter((f) => f.enabled);
-        if (feeds.length === 0) return;
-        const fetcher = await pickFetcher();
-        const outcome = await runFeedCycle(feeds, getProtocols(), getIngestedSources(), fetcher, new Date());
-        if (cancelled) return;
-        const { outcome: enriched } = await enrichWithAi(outcome, {
-          enabled: prefs.ingestAiEnabled !== false,
-          model: prefs.aiModel,
-          provider: prefs.aiProvider,
-          apiKey: prefs.aiApiKey,
-        });
-        if (!cancelled) applyFeedIngest(enriched);
-        // Sky-driven missions: weak-domain transits become missions by themselves.
-        if (!cancelled) runAutoMissions();
-        // Zero-touch knowledge: adopt the top suggested protocols (create habits).
-        if (!cancelled) runAutoKnowledge();
-      } catch {
-        // Best-effort: a failed feed must never break the app.
-      }
-    };
-
-    run();
-    const hours = Math.max(1, getPreferences().autoIngestIntervalHours ?? 6);
-    timer = setInterval(run, hours * 60 * 60 * 1000);
-
-    return () => {
-      cancelled = true;
-      if (timer) clearInterval(timer);
-    };
-  }, []);
-
-  // --- Zero-touch knowledge engine: register Windows logon start by default ---
-  // so the ingestion loop keeps running even when LifeTrack is not open.
-  useEffect(() => {
-    if (import.meta.env?.MODE === 'test') return;
-    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && getPreferences().autostartEnabled !== false) {
-      void import('@tauri-apps/api/core')
-        .then(({ invoke }) => invoke('set_autostart', { enabled: true }))
-        .catch(() => { /* best-effort */ });
-    }
-  }, []);
-
   // --- Zero-touch mission engine: create weak-domain transit missions once ---
-  // at startup, even when the feed loop is offline or disabled.
+  // at startup, even when offline or disabled elsewhere.
   useEffect(() => {
     if (import.meta.env?.MODE === 'test') return;
-    runAutoMissions();
-    runAutoKnowledge();
+    runAutoAsto();
   }, []);
 
   // Gamification: detect level-ups on every store change and celebrate.
@@ -806,6 +1023,7 @@ const DEFAULT_CATEGORIES = [
             chaosDimension: newHabitChaosDimension,
             chaosImpact: newHabitChaosImpact,
             chaosThresholdDays: newHabitChaosThreshold,
+            chaosPerWeek: newHabitChaosPerWeek,
           }
         : undefined;
       addHabit(newHabitName.trim(), chaosOpts);
@@ -819,6 +1037,7 @@ const DEFAULT_CATEGORIES = [
     setNewHabitChaosDimension('physical');
     setNewHabitChaosImpact(50);
     setNewHabitChaosThreshold(2);
+    setNewHabitChaosPerWeek(7);
     setShowNewHabitInput(false);
   }
 
@@ -839,6 +1058,7 @@ const DEFAULT_CATEGORIES = [
         : [];
     setEditChaosLinks(existing.length > 0 ? existing : [{ dimension: 'physical', impact: 50 }]);
     setEditChaosThreshold(habit.chaosThresholdDays ?? 2);
+    setEditChaosPerWeek(habit.chaosPerWeek ?? 7);
   }
 
   function saveChaosEditor() {
@@ -851,11 +1071,13 @@ const DEFAULT_CATEGORIES = [
           chaosDimension: undefined,
           chaosImpact: undefined,
           chaosThresholdDays: undefined,
+          chaosPerWeek: undefined,
         });
       } else {
         updateHabit(editingChaosHabitId, {
           chaosLinks: links,
           chaosThresholdDays: editChaosThreshold,
+          chaosPerWeek: editChaosPerWeek,
         });
       }
       setEditingChaosHabitId(null);
@@ -1025,7 +1247,7 @@ const DEFAULT_CATEGORIES = [
     }
   }
 
-  // --- Streak & Statistics helpers ---
+  // --- Grid helpers (streaks, monthly goals) ---
 //
 // Stats are computed from the persistent, persisted `bestStreak` / `longestGap`
 // fields on each Habit (kept up-to-date by store.recalculateHabitRecords()).
@@ -1037,6 +1259,60 @@ const DEFAULT_CATEGORIES = [
   // rates for 7/30/90/365-day windows, and a weighted score.
   // Habits that act as stack PARENTS (some other habit hangs off them)
   const stackParentIds = useMemo(() => new Set(habits.map((h) => h.stackParent).filter(Boolean) as string[]), [habits]);
+
+  // Low-mood doux mode: today's depression ≥ threshold → suggest the gentle
+  // path (expand subs) and surface the si-alors plans exactly when needed.
+  const lowMoodDoux = useMemo(() => {
+    if (!isCurrentMonth) return null;
+    const dep = monthDepressions.get(todayDay);
+    if (dep === undefined || dep < (depThreshold ?? 70)) return null;
+    const withSubs = habits.filter((h) => !h.archived && (h.subHabits?.length ?? 0) > 0);
+    const ifThens: { habitName: string; cue: string; action: string }[] = [];
+    for (const h of habits) {
+      if (h.archived) continue;
+      for (const p of h.ifThen ?? []) ifThens.push({ habitName: h.name, cue: p.cue, action: p.action });
+    }
+    return { dep, withSubs, ifThens: ifThens.slice(0, 4) };
+  }, [monthDepressions, todayDay, isCurrentMonth, depThreshold, habits]);
+
+  // --- Research-backed timely banners (Nahum-Shani JITAI, Wohl/Neff recovery,
+  // Ward/Chang/Kroese wind-down) ------------------------------------------------
+  const todayBannerKey = todayStr();
+  const jitai = useMemo(() => {
+    if (!isCurrentMonth || dismissedJitaiDay === todayBannerKey) return null;
+    try { return computeJitaiSuggestion(habits, allCheckIns, new Date()); } catch { return null; }
+  }, [habits, allCheckIns, isCurrentMonth, dismissedJitaiDay, todayBannerKey]);
+
+  const recoveryItems = useMemo(() => {
+    if (!isCurrentMonth || dismissedRecoveryDay === todayBannerKey) return [];
+    try { return findRecoveryItems(habits, allCheckIns, new Date()); } catch { return []; }
+  }, [habits, allCheckIns, isCurrentMonth, dismissedRecoveryDay, todayBannerKey]);
+
+  const bedtimeHabit = useMemo(() => findBedtimeHabit(habits), [habits]);
+  const bedtimeDoneToday = useMemo(() => {
+    if (!bedtimeHabit) return false;
+    return allCheckIns.some((c) => c.habitId === bedtimeHabit.id && c.date === todayBannerKey && c.completed);
+  }, [bedtimeHabit, allCheckIns, todayBannerKey]);
+  const hourNow = new Date().getHours();
+  const showBedtimeNudge = isCurrentMonth && hourNow >= 20 && !!bedtimeHabit && !bedtimeDoneToday;
+
+  const handleJitaiAction = () => {
+    if (!jitai) return;
+    if (jitai.action.kind === 'sub' && jitai.action.subId) {
+      toggleSubCheck(jitai.action.habitId, jitai.action.subId, todayBannerKey);
+    } else {
+      toggleCheckIn(jitai.action.habitId, todayBannerKey);
+    }
+  };
+
+  const dismissJitai = () => {
+    setDismissedJitaiDay(todayBannerKey);
+    try { localStorage.setItem('lifetrack-jitai-dismissed', todayBannerKey); } catch { /* nop */ }
+  };
+  const dismissRecovery = () => {
+    setDismissedRecoveryDay(todayBannerKey);
+    try { localStorage.setItem('lifetrack-recovery-dismissed', todayBannerKey); } catch { /* nop */ }
+  };
 
   // habitId → set of ISO dates completed in the last 14 days (sparklines + recovery flag)
   const last14DoneByHabit = useMemo(() => {
@@ -1059,40 +1335,21 @@ const DEFAULT_CATEGORIES = [
 
   const habitStats = useMemo(() => {    const now = new Date();
     return habits.map((habit) => {
-      // Prefer the persisted record (kept in sync by store) to stay consistent
-      // with what gets shown after a reload. Fall back to a live compute when
-      // the record hasn't been written yet (shouldn't happen in practice).
+      // Current streak + monthly goal streak (grid badges/tooltips).
       const stats = computeStreakStats(habit, allCheckIns, now);
       const current = stats.current;
-      const longest = stats.best;
-      const longestGap = stats.longestGap;
-      const totalChecks = stats.totalCompleted;
-
-      const completion7d = computeCompletionRate(habit, allCheckIns, 7, now);
-      const completion30d = computeCompletionRate(habit, allCheckIns, 30, now);
-      const completion90d = computeCompletionRate(habit, allCheckIns, 90, now);
-      const completion365d = computeCompletionRate(habit, allCheckIns, 365, now);
-      const score = computeWeightedScore(habit, allCheckIns, now);
-      // Days since tracking started (for reliability indicator)
-      const start = trackingStart(habit, allCheckIns);
-      const trackingDays = start
-        ? Math.max(1, Math.ceil((now.getTime() - start.getTime()) / 86400000))
-        : 0;
+      // Consecutive months with the monthly goal met (goal column streak).
+      const monthlyStreak = monthlyGoalStreak(habit, allCheckIns, now);
+      // Last 6 months at a glance (✅ met / ❌ raté / · non suivi) for the 🌙 tooltip.
+      const monthlyHistory = monthlyGoalHistory(habit, allCheckIns, 6, now);
 
       return {
         habitId: habit.id,
         habitName: habit.name,
         habitColor: habit.color,
         currentStreak: current,
-        longestStreak: longest,
-        longestGap,
-        totalChecks,
-        completion7d,
-        completion30d,
-        completion90d,
-        completion365d,
-        score,
-        trackingDays,
+        monthlyStreak,
+        monthlyHistory,
       };
     });
   }, [habits, allCheckIns]);
@@ -1106,16 +1363,21 @@ const DEFAULT_CATEGORIES = [
     // Filtered view: dnd indexes refer to the filtered subset, the store works
     // on the full visible list — reordering here would corrupt the order.
     if (habitSearch.trim()) { console.warn('[drag] ignoré pendant la recherche'); return; }
+    if (effectiveGridFilter !== 'all') {
+      showToast('Réordonne en vue complète (✕ Voir tout) — sinon l’ordre serait corrompu');
+      return;
+    }
     // Diagnostic: log to help chase the "1-2 lines off" report
     console.log('[drag] source', result.source.index, '→ dest', result.destination.index);
     // hello-pangea gives dest as post-removal index; reorderHabits handles that.
     reorderHabits(result.source.index, result.destination.index);
   }
 
-  // Days headers with letters
-  const dayHeaders: { day: number; letter: string }[] = [];
+  // Days headers with letters (+ weekend flag for rhythm shading)
+  const dayHeaders: { day: number; letter: string; weekend: boolean }[] = [];
   for (let d = 1; d <= daysInMonth; d++) {
-    dayHeaders.push({ day: d, letter: getDayLetter(year, month, d) });
+    const dow = new Date(year, month, d).getDay();
+    dayHeaders.push({ day: d, letter: getDayLetter(year, month, d), weekend: dow === 0 || dow === 6 });
   }
 
   // Compact grid effective state (auto-compact + densité)
@@ -1129,9 +1391,24 @@ const DEFAULT_CATEGORIES = [
   const deepInsights = useMemo((): DeepInsight[] => {
     try {
       const allData = exportAllData();
-      return generateDeepInsights(habits, allCheckIns, allData.moods ?? {}, allData.energies ?? {}, new Date(), getProtocols());
+      return generateDeepInsights(habits, allCheckIns, allData.moods ?? {}, allData.energies ?? {}, new Date());
     } catch { return []; }
   }, [habits, allCheckIns]);
+
+  // Habits à l'arrêt (ménage + filtre Fantômes): fantômes du deep engine
+  // (<25% + 45j) + dormantes 21j+ sans coche (même sans lignes de suivi).
+  const stalledIds = useMemo(() => {
+    const s = new Set<string>();
+    for (const c of deepInsights) {
+      if (c.id.startsWith('archivecand|')) s.add(c.id.split('|')[1]);
+    }
+    const nowD = new Date();
+    for (const h of habits) {
+      if (h.archived || s.has(h.id)) continue;
+      try { if (computeMissedStreak(h, nowD) >= 21) s.add(h.id); } catch { /* ignore */ }
+    }
+    return s;
+  }, [habits, deepInsights]);
 
   // habitId → planned dates with kind ('go' action / 'risk' vigilance)
   const planDatesByHabit = useMemo(() => {
@@ -1154,34 +1431,44 @@ const DEFAULT_CATEGORIES = [
     return n;
   }, [planDatesByHabit, year, month]);
 
-  // --- ONE directive: the single highest-leverage action for TODAY ---
-  const todayDirective = useMemo((): { icon: string; text: string } | null => {
-    const t = new Date().toISOString().slice(0, 10);
-    // 0. Vigilance day today? → arm the coping plan (abstinence habits).
-    for (const c of deepInsights) {
-      if (!c.plan || c.plan.kind !== 'risk') continue;
-      const hid = c.id.split('|')[1];
-      if (!hid || !c.plan.dates.includes(t)) continue;
-      const name = habits.find((h) => h.id === hid)?.name ?? 'ton habitude';
-      const cue = c.plan.ifThen ?? '';
-      return { icon: '🛡️', text: `Aujourd'hui est un jour à risque pour « ${name} ». ${cue}` };
+  // THE visible grid rows: learned order, then archived/search/triage
+  // filters — one place, so keyboard, DnD indexes and rendering agree.
+  // The order is ALIVE: in todo mode, today's checked habits sink dimmed
+  // to the bottom (routine order on top). Nothing is ever hidden.
+  const visibleHabits = useMemo(() => {
+    const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const list = orderedHabits
+      .filter((habit) => {
+        if (!habit.archived) return true;
+        if (showArchivedEffective) return true;
+        if (!habitSearch.trim()) return false;
+        return norm(habit.name).includes(norm(habitSearch));
+      })
+      .filter((habit) => {
+        if (!habitSearch.trim()) return true;
+        return norm(habit.name).includes(norm(habitSearch)) || norm(habit.category ?? '').includes(norm(habitSearch));
+      })
+      .filter((habit) => {
+        if (effectiveGridFilter === 'all' || effectiveGridFilter === 'todo') return true;
+        if (effectiveGridFilter === 'focus') {
+          const nd = new Date();
+          const ck = `${nd.getFullYear()}-${String(nd.getMonth() + 1).padStart(2, '0')}`;
+          return habit.focusMonth === ck;
+        }
+        if (effectiveGridFilter === 'streaks') {
+          return (habitStats.find((s) => s.habitId === habit.id)?.currentStreak ?? 0) >= 3;
+        }
+        if (effectiveGridFilter === 'ghosts') {
+          return stalledIds.has(habit.id);
+        }
+        return true;
+      });
+    if (effectiveGridFilter === 'todo' && isCurrentMonth) {
+      const doneToday = (id: string) => (checkIns.get(id)?.get(todayDay) ? 1 : 0);
+      list.sort((a, b) => doneToday(a.id) - doneToday(b.id));
     }
-    // 1. A planned day for today? → check it.
-    for (const c of deepInsights) {
-      if (!c.plan) continue;
-      const hid = c.id.split('|')[1];
-      if (!hid || !c.plan.dates.includes(t)) continue;
-      const name = habits.find((h) => h.id === hid)?.name ?? 'ton habitude';
-      return { icon: '🎯', text: `Aujourd'hui = jour planifié : coche « ${name} ». C'est LE geste du plan.` };
-    }
-    // 2. Streak at risk? → its mitigation.
-    const risk = deepInsights.find((c) => c.id.startsWith('streakrisk'));
-    if (risk) return { icon: risk.icon, text: risk.body.split('. ').slice(0, 2).join('.') + '.' };
-    // 3. Interference? → avoid the cannibal pair today.
-    const inter = deepInsights.find((c) => c.id.startsWith('cannibal'));
-    if (inter) return { icon: inter.icon, text: inter.title.replace('Interférence : ', '') + ' — décale la seconde aujourd\'hui.' };
-    return null;
-  }, [deepInsights, habits]);
+    return list;
+  }, [orderedHabits, showArchivedEffective, habitSearch, effectiveGridFilter, isCurrentMonth, checkIns, todayDay, habitStats, stalledIds]);
 
   return (
     <div className="app">
@@ -1205,34 +1492,7 @@ const DEFAULT_CATEGORIES = [
       {/* Navbar — minimal */}
       <nav className="navbar" aria-label="Main navigation">
         <span className="logo">
-          <svg className="logo-icon" width="28" height="28" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-            {/* Outer ring — represents the cycle of habit formation */}
-            <circle cx="24" cy="24" r="21" stroke="url(#logoRing)" strokeWidth="3" fill="none" opacity="0.5" />
-            {/* Inner circle — the daily commitment */}
-            <circle cx="24" cy="24" r="14" stroke="url(#logoInner)" strokeWidth="2" fill="none" />
-            {/* Ascending path — progress, growth, streak building */}
-            <path d="M10 30 L17 22 L21 25 L27 15 L31 18 L37 8" stroke="url(#logoLine)" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" fill="none" />
-            {/* Checkmark — completion, satisfaction */}
-            <circle cx="24" cy="24" r="5" fill="url(#logoDot)" />
-            <defs>
-              <linearGradient id="logoRing" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stopColor="#818cf8" />
-                <stop offset="100%" stopColor="#6366f1" />
-              </linearGradient>
-              <linearGradient id="logoInner" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stopColor="#a78bfa" />
-                <stop offset="100%" stopColor="#7c3aed" />
-              </linearGradient>
-              <linearGradient id="logoLine" x1="0" y1="1" x2="1" y2="0">
-                <stop offset="0%" stopColor="#34d399" />
-                <stop offset="100%" stopColor="#10b981" />
-              </linearGradient>
-              <radialGradient id="logoDot" cx="0.4" cy="0.35">
-                <stop offset="0%" stopColor="#fbbf24" />
-                <stop offset="100%" stopColor="#f59e0b" />
-              </radialGradient>
-            </defs>
-          </svg>
+          <LogoMark size={30} />
           <span className="logo-text">
             <span className="logo-life">Life</span><span className="logo-track">Track</span>
           </span>
@@ -1270,11 +1530,6 @@ const DEFAULT_CATEGORIES = [
               }}>Restore from Backup</button>
             </div>
           </div>
-          <button className="btn-icon" onClick={() => setShowOnboarding(true)} title="How to use LifeTrack" aria-label="Open tutorial">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 015.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/>
-            </svg>
-          </button>
           <button className="btn-icon" onClick={() => setDarkMode(!darkMode)} title="Toggle dark mode" aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/>
@@ -1295,29 +1550,24 @@ const DEFAULT_CATEGORIES = [
           </button>
         </div>
         <ViewTabs view={view} onView={setView} />
+        <button
+          type="button"
+          className="btn btn-sm btn-ghost toolbar-tutorial-btn"
+          onClick={() => setShowTutorial(true)}
+          title="Tutoriel de l'onglet (F1)"
+          aria-label="Ouvrir le tutoriel de l'onglet"
+        >
+          <Icon name="info" size={14} /> Tutoriel
+        </button>
       </div>
 
       <div className="view-scroll">
-      {view === 'today' ? (
-        <div>
-          {todayDirective && (
-            <div className="today-directive" style={{ margin: '0 auto 12px', maxWidth: 900 }}>
-              <span className="td-icon">{todayDirective.icon}</span>
-              <span className="td-text"><strong>Action du jour :</strong> {todayDirective.text}</span>
-            </div>
-          )}
-          <TodayView
-            habits={habits}
-            checkIns={allCheckIns}
-            todayMantra={dailyEntryMantra}
-          />
-        </div>
-      ) : view === 'grid' ? (
+      {view === 'grid' ? (
         <div className="grid-area" key={gridKey} onClick={() => setKeyboardUsed(false)}>
-          {habits.length === 0 ? (
+          {habits.length === 0 && archivedHabits.length === 0 ? (
             <div className="empty-state">
-              <p className="empty-title">No habits yet</p>
-              <p className="empty-hint">Click the button below or press <kbd>Ctrl+N</kbd> to add your first habit.</p>
+              <p className="empty-title">Aucune habitude</p>
+              <p className="empty-hint">Clique ci-dessous ou presse <kbd>Ctrl+N</kbd> pour créer ta première habitude.</p>
               <div className="empty-suggestions">
                 <button className="btn btn-sm btn-ghost" onClick={() => addHabit('Méditation')}>+ Méditation</button>
                 <button className="btn btn-sm btn-ghost" onClick={() => addHabit('Sport')}>+ Sport</button>
@@ -1329,52 +1579,491 @@ const DEFAULT_CATEGORIES = [
             </div>
           ) : (
             <>
-              <div className="grid-toolbar">
-                <span className="grid-toolbar-info">
-                  {habits.filter((h) => !h.archived).length} active · {habits.filter((h) => h.archived).length} archived
-                </span>
-                {plannedThisMonth > 0 && (
-                  <span className="grid-plan-banner" title="Jours planifiés par ton plan d'objectif (voir Insights)">
-                    🎯 {plannedThisMonth} jour{plannedThisMonth > 1 ? 's' : ''} planifié{plannedThisMonth > 1 ? 's' : ''} cerclé{plannedThisMonth > 1 ? 's' : ''}
-                  </span>
-                )}
-                <input
-                  ref={habitSearchRef}
-                  className="habit-search"
-                  type="search"
-                  value={habitSearch}
-                  onChange={(e) => setHabitSearch(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape') { setHabitSearch(''); (e.target as HTMLInputElement).blur(); }
-                    e.stopPropagation();
-                  }}
-                  placeholder="🔎 Rechercher…"
-                  aria-label="Rechercher une habitude"
-                />
-                {habitSearch.trim() && (
-                  <span className="grid-search-count">
-                    {habits.filter((h) => (showArchived || !h.archived)
-                      && (() => { const n = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); return n(h.name).includes(n(habitSearch)) || n(h.category ?? '').includes(n(habitSearch)); })()).length} trouvée(s)
-                  </span>
-                )}
+              {(() => {
+                // ONE header row (was two + hint spans): counts, search, triage
+                // pills — zero-count pills hidden — check-all, display toggles.
+                const nowD = new Date();
+                const curKey = `${nowD.getFullYear()}-${String(nowD.getMonth() + 1).padStart(2, '0')}`;
+                const stalledCount = stalledIds.size;
+                const streakCount = habitStats.filter((s) => s.currentStreak >= 3).length;
+                const todoCount = isCurrentMonth
+                  ? habits.filter((h) => !h.archived && !(checkIns.get(h.id)?.get(todayDay))).length
+                  : 0;
+                const focusCount = habits.filter((h) => !h.archived && h.focusMonth === curKey).length;
+                const a = habits.filter((h) => !h.archived).length;
+                const b = archivedHabits.length;
+                const pill = (id: typeof gridFilter, label: string, n?: number, title?: string) => (
+                  <button
+                    key={id}
+                    className={`btn btn-sm ${effectiveGridFilter === id ? 'btn-primary' : 'btn-ghost'}`}
+                    onClick={() => pickGridFilter(id)}
+                    title={title ?? label}
+                    aria-pressed={effectiveGridFilter === id}
+                  >
+                    {label}{typeof n === 'number' ? ` (${n})` : ''}
+                  </button>
+                );
+                return (
+                  <div className="grid-toolbar">
+                    <span className="grid-toolbar-info">
+                      {`${a} active${a > 1 ? 's' : ''} · ${b} archivée${b > 1 ? 's' : ''}`}
+                    </span>
+                    {!gridMinimal && plannedThisMonth > 0 && (
+                      <span className="grid-plan-banner" title="Jours planifiés par ton plan d'objectif (voir Insights)">
+                        🎯 {plannedThisMonth} jour{plannedThisMonth > 1 ? 's' : ''} planifié{plannedThisMonth > 1 ? 's' : ''}
+                      </span>
+                    )}
+                    <input
+                      ref={habitSearchRef}
+                      className="habit-search"
+                      type="search"
+                      value={habitSearch}
+                      onChange={(e) => setHabitSearch(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') { setHabitSearch(''); (e.target as HTMLInputElement).blur(); }
+                        e.stopPropagation();
+                      }}
+                      placeholder="🔎 Rechercher…"
+                      aria-label="Rechercher une habitude"
+                    />
+                    {habitSearch.trim() && (
+                      <span className="grid-search-count">
+                        {habits.filter((h) => (showArchived || !h.archived)
+                          && (() => { const n = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); return n(h.name).includes(n(habitSearch)) || n(h.category ?? '').includes(n(habitSearch)); })()).length} trouvée(s)
+                      </span>
+                    )}
+                    {pill('todo', '☑ À cocher', isCurrentMonth ? todoCount : undefined, isCurrentMonth ? 'Habitudes non cochées aujourd’hui (Espace = cocher, flèches = naviguer)' : 'Reviens sur le mois en cours pour voir le reste à cocher')}
+                    {focusCount > 0 && pill('focus', '🎯 Focus', focusCount, 'Focus du mois')}
+                    {streakCount > 0 && pill('streaks', '🔥 Séries', streakCount, 'Séries ≥ 3 jours à protéger')}
+                    {stalledCount > 0 && pill('ghosts', '📦 À l’arrêt', stalledCount, 'Habitudes à l’arrêt (< 25% sur 30j, ou 21j+ sans coche) : à archiver ou réduire')}
+                    <button
+                      className={`btn btn-sm ${gridAutoOn ? 'btn-primary' : 'btn-ghost'}`}
+                      onClick={() => {
+                        const next = !gridAutoOn;
+                        updatePreferences({ gridAutoOrder: next });
+                        showToast(next ? '⇅ Auto-ordre ON : la grille apprend ton ordre de coche' : '⇅ Auto-ordre OFF : ordre manuel (drag & drop)');
+                      }}
+                      title={gridAutoOn ? 'Auto-ordre actif : les lignes suivent ton heure habituelle de coche. Cliquer pour repasser en manuel.' : 'Ordre manuel. Cliquer pour que la grille apprenne ton ordre de coche.'}
+                      aria-pressed={gridAutoOn}
+                    >
+                      ⇅ Auto-ordre
+                    </button>
+                    <button
+                      className={`btn btn-sm ${gridMinimal ? 'btn-primary' : 'btn-ghost'}`}
+                      onClick={() => {
+                        const next = !gridMinimal;
+                        updatePreferences({ gridMinimal: next });
+                        showToast(next ? '✨ Épuré ON : que l’essentiel, le reste est masqué' : '✨ Épuré OFF : tout réaffiché (bannières, pastilles, compteurs)');
+                      }}
+                      title={gridMinimal ? 'Mode épuré actif : bannières et décorations masquées. Cliquer pour tout réafficher.' : 'Afficher la grille complète. Cliquer pour le mode épuré (bannières et décorations masquées).'}
+                      aria-pressed={gridMinimal}
+                    >
+                      ✨ Épuré
+                    </button>
+                    {isCurrentMonth && todoCount > 0 && (
+                      <button
+                        className="btn btn-sm btn-primary"
+                        onClick={() => {
+                          for (const h of habits) {
+                            if (h.archived) continue;
+                            if (checkIns.get(h.id)?.get(todayDay)) continue;
+                            handleCellClick(h.id, todayDay, h.multiClick !== false);
+                          }
+                          showToast(`✓ ${todoCount} habitudes cochées`);
+                        }}
+                        title="Cocher d’un coup tout le reste d’aujourd’hui"
+                      >
+                        Tout cocher ✓
+                      </button>
+                    )}
+                    {effectiveGridFilter !== 'all' && (
+                      <button className="btn btn-sm btn-ghost" onClick={resetGridFilter} title="Revenir à la grille complète">
+                        ✕ Voir tout
+                      </button>
+                    )}
+                    {autoTriageOn && (
+                      <span className="grid-toolbar-info" title="Avec 12+ habitudes, la grille s'ouvre sur le reste à cocher au lieu du mur complet">
+                        ✨ auto
+                      </span>
+                    )}
+                    <button
+                      className={`btn btn-sm ${effectiveCompact ? 'btn-primary' : 'btn-ghost'}`}
+                      onClick={() => updatePreferences({ compactGrid: !getPreferences().compactGrid })}
+                      title={effectiveCompact ? (autoCompactOn && !compactPrefs.compactGrid ? `Grille compacte : auto (≥${compactPrefs.compactThreshold ?? 30} habitudes) — cliquer pour forcer` : 'Grille compacte : oui — cliquer pour revenir en densité normale') : 'Grille compacte : non — cellules resserrées pour voir plus d\u2019habitudes'}
+                      aria-pressed={effectiveCompact}
+                    >
+                      ⚡ Compact
+                    </button>
+                    <UrgeQuickSos />
+                {habits.length > 0 && (
                 <button
-                  className={`btn btn-sm ${effectiveCompact ? 'btn-primary' : 'btn-ghost'}`}
-                  onClick={() => updatePreferences({ compactGrid: !getPreferences().compactGrid })}
-                  title={effectiveCompact ? (autoCompactOn && !compactPrefs.compactGrid ? `Compact grid: auto (≥${compactPrefs.compactThreshold ?? 30} habitudes) — click to force on` : 'Compact grid: on — click to switch to normal density') : 'Compact grid: off — smaller cells so more habits fit on screen'}
-                  aria-pressed={effectiveCompact}
-                >
-                  ⚡ Compact
-                </button>
-                <button
-                  className={`btn btn-sm ${showArchived ? 'btn-primary' : 'btn-ghost'}`}
+                  className={`btn btn-sm ${showArchivedEffective ? 'btn-primary' : 'btn-ghost'}`}
                   onClick={() => setShowArchived((v) => !v)}
-                  title="Toggle archived habits"
+                  title="Afficher ou masquer les habitudes archivées"
                 >
-                  {showArchived ? 'Hide archived' : 'Show archived'}
+                  {showArchivedEffective ? 'Masquer archivées' : 'Voir archivées'}
                 </button>
-              </div>
+                )}
+                  </div>
+                );
+              })()}
+              {autoArchivedNow && autoArchivedNow.length > 0 && (
+                <div className="grid-banner auto-archive-banner" role="status" style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <span className="doux-banner-icon">📦</span>
+                  <div className="doux-banner-text" style={{ flex: '1 1 220px' }}>
+                    <strong>{autoArchivedNow.length} archivée{autoArchivedNow.length > 1 ? 's' : ''} auto — inactives depuis 45j+.</strong>
+                    <span> {autoArchivedNow.slice(0, 3).map((d) => `« ${d.name} »`).join(' · ')}{autoArchivedNow.length > 3 ? ` · +${autoArchivedNow.length - 3}` : ''}</span>
+                  </div>
+                  <button
+                    className="btn btn-sm btn-primary"
+                    onClick={() => {
+                      for (const d of autoArchivedNow) {
+                        try { unarchiveHabit(d.id); } catch { /* ignore */ }
+                      }
+                      setAutoArchivedNow(null);
+                      showToast('↩ Habitudes restaurées');
+                    }}
+                    title="Restaurer toutes les habitudes archivées automatiquement"
+                  >
+                    Tout restaurer
+                  </button>
+                  <button
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => {
+                      updatePreferences({ autoArchiveGhosts: false });
+                      setAutoArchivedNow(null);
+                      showToast('Archivage auto désactivé (Réglages → Grid pour le réactiver)');
+                    }}
+                    title="Ne plus archiver automatiquement (modifiable dans Réglages → Grid)"
+                  >
+                    Ne plus auto-archiver
+                  </button>
+                  <button
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => setAutoArchivedNow(null)}
+                    title="Garder archivées et masquer"
+                    aria-label="Masquer le bandeau"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
+              {(() => {
+                // Grand ménage: 20+ habits = the list itself causes flemme.
+                // stalledIds = ghosts (<25% + 45j) + dormant 21j+ sans coche.
+                // 1-click archive per item, undoable via the toast.
+                const activeCount = habits.filter((h) => !h.archived).length;
+                if (activeCount < 12) return null;
+                const nowD = new Date();
+                const missedOf = (h: Habit): number => {
+                  try { return computeMissedStreak(h, nowD); } catch { return 0; }
+                };
+                const items: { habit: Habit; stat: string }[] = [];
+                for (const id of stalledIds) {
+                  const h = habits.find((x) => x.id === id && !x.archived);
+                  if (!h) continue;
+                  const card = deepInsights.find((c) => c.id === `archivecand|${id}`);
+                  const stat = card?.stat ?? `${missedOf(h)}j sans coche`;
+                  items.push({ habit: h, stat });
+                  if (items.length >= 6) break;
+                }
+                const shown = items.slice(0, 3);
+                if (shown.length === 0) return null;
+                return (
+                  <div className="grid-banner" role="status" style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                    <span className="doux-banner-icon">📦</span>
+                    <div className="doux-banner-text" style={{ flex: '1 1 220px' }}>
+                      <strong>Grand ménage : {items.length} habitude{items.length > 1 ? 's' : ''} à l'arrêt.</strong>
+                      <span> {activeCount} actives, c'est trop pour un quotidien — archive ce qui ne prend plus, la liste redevient un moteur.</span>
+                    </div>
+                    {shown.map(({ habit, stat }) => (
+                      <span key={habit.id} style={{ display: 'inline-flex', gap: '0.35rem', alignItems: 'center', background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: '8px', padding: '0.25rem 0.4rem' }}>
+                        <span title={stat} style={{ fontSize: '0.82rem', fontWeight: 600 }}>{habit.name}</span>
+                        <button
+                          className="btn btn-sm btn-ghost"
+                          onClick={() => {
+                            archiveHabit(habit.id);
+                            setUndoArchive({ id: habit.id, name: habit.name });
+                          }}
+                          title={`Archiver « ${habit.name} » (${stat}) — annulable`}
+                        >
+                          Archiver
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                );
+              })()}
+              {(() => {
+                const storageErr = getLastStorageError();
+                if (!storageErr) return null;
+                return (
+                  <div className="grid-banner storage-banner" role="alert">
+                    <span className="storage-banner-icon">⚠️</span>
+                    <div className="doux-banner-text">
+                      <strong>Sauvegarde locale en échec.</strong>
+                      <span> {storageErr.message}</span>
+                    </div>
+                    <button className="btn btn-sm btn-primary" onClick={handleExportJSON} title="Télécharger toutes tes données en JSON maintenant">
+                      Exporter JSON
+                    </button>
+                    <button
+                      className="btn btn-sm btn-ghost"
+                      onClick={() => { clearStorageError(); forceSaveNow(); }}
+                      title="Réessayer la sauvegarde locale"
+                    >
+                      Réessayer
+                    </button>
+                  </div>
+                );
+              })()}
+              {!gridMinimal && lowMoodDoux && (
+                <div className="grid-banner doux-banner" role="status">
+                  <span className="doux-banner-icon">🌗</span>
+                  <div className="doux-banner-text">
+                    <strong>Dépression à {lowMoodDoux.dep}% aujourd'hui — mode doux suggéré.</strong>
+                    <span> Pas d'héroïsme : une sous-coche vaut mieux qu'un zéro. Tes plans prévus pour ces jours-là :</span>
+                    {lowMoodDoux.ifThens.length > 0 ? (
+                      <ul className="doux-ifthen-list">
+                        {lowMoodDoux.ifThens.map((p, i) => (
+                          <li key={i}><em>Si {p.cue}</em> → <strong>{p.action}</strong> <span className="doux-ifthen-habit">({p.habitName})</span></li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <span> Ajoute un plan « si-alors » à une habitude (bouton ⓘ → Si… alors…) pour les jours comme celui-ci.</span>
+                    )}
+                    {(() => {
+                      const proto = getDepressionProtocol();
+                      if (!proto) return null;
+                      const prog = routineProgress(proto);
+                      const steps = [...proto.steps].sort((a, b) => a.order - b.order);
+                      const doneSet = new Set(proto.progress?.doneStepIds ?? []);
+                      return (
+                        <div className="doux-protocol">
+                          <div className="doux-protocol-head">
+                            <strong>🌧️ {proto.name} — {prog.done}/{prog.total}</strong>
+                            {prog.done > 0 && prog.next && (
+                              <span className="doux-protocol-resume">▶ Reprendre : phase {steps.findIndex((s) => s.id === prog.next!.id) + 1} — {prog.next.label.split('—')[0].trim()}</span>
+                            )}
+                            {!prog.next && prog.total > 0 && <span className="doux-protocol-done">✓ Journée protocole terminée — repose-toi, c'est mérité.</span>}
+                            {prog.done > 0 && (
+                              <button
+                                className="btn btn-sm btn-ghost"
+                                onClick={() => resetRoutineProgress(proto.id)}
+                                title="Tout décocher et recommencer le protocole"
+                              >
+                                Recommencer
+                              </button>
+                            )}
+                          </div>
+                          <ul className="doux-protocol-steps">
+                            {steps.map((s, idx) => (
+                              <li key={s.id} className={doneSet.has(s.id) ? 'is-done' : (prog.next?.id === s.id ? 'is-next' : '')}>
+                                <label>
+                                  <input
+                                    type="checkbox"
+                                    checked={doneSet.has(s.id)}
+                                    onChange={() => toggleRoutineStep(proto.id, s.id)}
+                                  />
+                                  <span className="doux-protocol-num">{idx + 1}</span>
+                                  <span className="doux-protocol-label">{s.label}</span>
+                                </label>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                  {lowMoodDoux.withSubs.length > 0 && (
+                    <button
+                      className="btn btn-sm btn-primary"
+                      onClick={() => setExpandedSubs((prev) => [...new Set([...prev, ...lowMoodDoux.withSubs.map((h) => h.id)])])}
+                      title="Déplier toutes les sous-coches pour cocher en mode doux"
+                    >
+                      Déplier le mode doux
+                    </button>
+                  )}
+                </div>
+              )}
+              {recoveryItems.length > 0 && (
+                <div className="grid-banner recovery-banner" role="status">
+                  <span className="doux-banner-icon"><Icon name="heart" size={17} /></span>
+                  <div className="doux-banner-text">
+                    <strong>{recoveryHeadline(recoveryItems)}</strong>
+                    <ul className="recovery-list">
+                      {recoveryItems.map((item) => (
+                        <li key={item.habitId}>
+                          <span>{recoveryMessage(item)}</span>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            onClick={() => {
+                              if (item.softSubId) toggleSubCheck(item.habitId, item.softSubId, todayBannerKey);
+                              else toggleCheckIn(item.habitId, todayBannerKey);
+                            }}
+                          >
+                            {item.softSubLabel ? 'Version douce' : 'Fait aujourd’hui'}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={dismissRecovery}
+                    title="Masquer pour aujourd'hui — sans culpabilité"
+                  >
+                    Passer sans culpabilité
+                  </button>
+                </div>
+              )}
+              {jitai && (
+                <div className={`grid-banner jitai-banner jitai-${jitai.kind}`} role="status">
+                  <span className="doux-banner-icon"><Icon name="bolt" size={17} /></span>
+                  <div className="doux-banner-text">
+                    <strong>{jitai.title}</strong>
+                    <span>{jitai.body}</span>
+                  </div>
+                  <button type="button" className="btn btn-sm btn-primary" onClick={handleJitaiAction}>
+                    {jitai.actionLabel}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={dismissJitai}
+                    title="Masquer ce rappel pour aujourd'hui"
+                  >
+                    Plus tard
+                  </button>
+                </div>
+              )}
+              {showBedtimeNudge && bedtimeHabit && (
+                <div className="grid-banner bedtime-banner" role="status">
+                  <span className="doux-banner-icon"><Icon name="clock" size={17} /></span>
+                  <div className="doux-banner-text">
+                    <strong>Rituel du soir : dépose le téléphone au bureau.</strong>
+                    <span>
+                      Les écrans du soir fragilisent le sommeil et la vigilance du lendemain (Chang 2015) ;
+                      hors de la pièce, l’attention se libère (Ward 2017).
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => toggleCheckIn(bedtimeHabit.id, todayBannerKey)}
+                  >
+                    Téléphone déposé
+                  </button>
+                </div>
+              )}
+              {(() => {
+                // Principles checklist: same checkbox gestures as habits —
+                // cocher = tenu (réduit le chaos), décocher = violé (l'augmente).
+                // Each chip shows the linked dimension + signed impact.
+                let dims: {
+                  id: string; name: string; accent: string;
+                  triggers: { id: string; label: string; weight: number; active: boolean }[];
+                }[];
+                try {
+                  dims = getChaosDimensions().map((d) => ({
+                    id: d.id,
+                    name: d.name,
+                    accent: getDimensionAccent(d.id),
+                    triggers: (d.triggers ?? []).map((t) => ({ id: t.id, label: t.label, weight: t.weight, active: t.active })),
+                  }));
+                } catch {
+                  return null;
+                }
+                const allTriggers = dims.flatMap((d) =>
+                  d.triggers.map((t) => ({ ...t, dimId: d.id, dimName: d.name, dimAccent: d.accent })),
+                );
+                if (allTriggers.length === 0) return null;
+                const held = allTriggers.filter((t) => t.active);
+                const violated = allTriggers.filter((t) => !t.active);
+                const heldPct = Math.min(100, held.reduce((s, t) => s + t.weight, 0));
+                const violatedPct = Math.min(100, violated.reduce((s, t) => s + t.weight, 0));
+                const isClean = violated.length === 0;
+                const holdAllViolated = () => {
+                  for (const t of violated) toggleChaosTrigger(t.dimId, t.id);
+                };
+                return (
+                  <div
+                    className={`grid-banner principles-strip${isClean ? ' principles-clean' : ''}`}
+                    role="status"
+                  >
+                    <div className="principles-strip-head">
+                      <span className="principles-strip-icon">
+                        <Icon name={isClean ? 'shield' : 'principles'} size={17} />
+                      </span>
+                      <div className="doux-banner-text principles-strip-text">
+                        <strong>
+                          {isClean
+                            ? 'Principes tenus'
+                            : `${violated.length} principe${violated.length > 1 ? 's' : ''} violé${violated.length > 1 ? 's' : ''}`}
+                        </strong>
+                        <span className="principles-strip-summary">
+                          {isClean
+                            ? `−${heldPct}% de chaos · ${held.length} tenu${held.length > 1 ? 's' : ''}`
+                            : `+${violatedPct}% de chaos`
+                              + (held.length > 0 ? ` · ${held.length} tenu${held.length > 1 ? 's' : ''} (−${heldPct}%)` : '')}
+                        </span>
+                      </div>
+                      {!isClean && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary principles-strip-hold-all"
+                          onClick={holdAllViolated}
+                          title="Marquer tous les principes comme tenus aujourd'hui"
+                        >
+                          <Icon name="check" size={13} /> Tout tenir
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={() => setView('chaos')}
+                        title="Ouvrir le Chaos pour voir l'impact de chaque principe par dimension"
+                      >
+                        Voir Chaos
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={() => setView('principles')}
+                        title="Gérer les principes (ajouter, renommer, routines)"
+                      >
+                        Principes →
+                      </button>
+                    </div>
+                    <div className="principles-grid-checks">
+                      {allTriggers.map((t) => (
+                        <label
+                          key={t.id}
+                          className={`principles-grid-check${t.active ? ' is-held' : ' is-violated'}`}
+                          title={`${t.dimName} · ${t.weight > 0 ? (t.active ? `tenu : −${t.weight}% de chaos` : `violé : +${t.weight}% de chaos`) : 'poids 0 : ancre de routine, sans impact chaos'}`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={t.active}
+                            onChange={() => toggleChaosTrigger(t.dimId, t.id)}
+                            aria-label={`Marquer ${t.label} comme ${t.active ? 'violé' : 'tenu'}`}
+                          />
+                          <span className="pgc-dot" style={{ background: t.dimAccent }} aria-hidden="true" />
+                          <span className="pgc-label">{t.label}</span>
+                          <span className="pgc-dim">{t.dimName}</span>
+                          <span className={`pgc-weight${t.weight === 0 ? ' is-zero' : ''}`}>
+                            {t.weight === 0 ? '0%' : `${t.active ? '−' : '+'}${t.weight}%`}
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
               <DragDropContext onDragEnd={handleDragEnd}>
-                <div className={`table-scroll${effectiveCompact ? ' compact-grid' : ''}${densityCls}`}>
+                <div ref={gridScrollRef} className={`table-scroll${effectiveCompact ? ' compact-grid' : ''}${densityCls}`}>
                   <table className="habit-grid">
               <thead>
                 <tr>
@@ -1383,14 +2072,14 @@ const DEFAULT_CATEGORIES = [
                   {dayHeaders.map((h) => (
                     <th
                       key={h.day}
-                      className={`col-day ${isCurrentMonth && h.day === todayDay ? 'today' : ''}`}
+                      className={`col-day ${isCurrentMonth && h.day === todayDay ? 'today' : ''} ${h.weekend ? 'weekend' : ''}`}
                     >
                       <span className="day-letter">{h.letter}</span>
                       <span className="day-number">{h.day}</span>
                     </th>
                   ))}
-                  <th className="col-goal" title="Monthly target">Goal</th>
-                  <th className="col-achieved">Done</th>
+                  <th className="col-goal" title="Objectif mensuel">Objectif</th>
+                  <th className="col-achieved">Fait</th>
                 </tr>
               </thead>
               <Droppable droppableId="habit-list">
@@ -1399,13 +2088,7 @@ const DEFAULT_CATEGORIES = [
                     ref={dropProvided.innerRef}
                     {...dropProvided.droppableProps}
                   >
-                    {habits
-                      .filter((habit) => showArchived || !habit.archived)
-                      .filter((habit) => {
-                        if (!habitSearch.trim()) return true;
-        const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-                        return norm(habit.name).includes(norm(habitSearch)) || norm(habit.category ?? '').includes(norm(habitSearch));
-                      })
+                    {visibleHabits
                       .map((habit, habitIdx) => {
                       const habitChecks = checkIns.get(habit.id) || new Map();
                   const hs = habitStats.find(s => s.habitId === habit.id);
@@ -1433,11 +2116,29 @@ const DEFAULT_CATEGORIES = [
                     if (habitChecks.get(d)) activeDays++;
                   }
                   const goal = habit.goal || daysInMonth;
+                  // Unit of the monthly goal: 'days' counts active days,
+                  // 'executions' (default) sums counts. "1 jour de no-fap/mois"
+                  // needs 'days' — 3 clicks on one day are NOT 3 days.
+                  const goalUnitDays = habit.goalUnit === 'days';
+                  const goalValue = goalUnitDays ? activeDays : totalExecs;
 
                   return (
-                    <DraggableHabitRow key={habit.id} habitId={habit.id} index={habitIdx} className={`${habit.stackParent ? 'has-stack' : ''} ${stackParentIds.has(habit.id) ? 'is-stack-parent' : ''}`}>
+                    <React.Fragment key={habit.id}>
+                    <DraggableHabitRow habitId={habit.id} index={habitIdx} dragDisabled={gridAutoOn} style={{ '--habit-color': habit.color } as React.CSSProperties} className={`${habit.stackParent ? 'has-stack' : ''} ${stackParentIds.has(habit.id) ? 'is-stack-parent' : ''} ${gridAutoOn ? 'auto-ordered' : ''} ${habit.archived ? 'is-archived' : ''} ${effectiveGridFilter === 'todo' && isCurrentMonth && checkIns.get(habit.id)?.get(todayDay) ? 'done-today' : ''}`}>
                       <td className={`col-habits streak-level-${streakLevel}`}>
                         <div className="habit-row">
+                          <span className="habit-colorbar" style={{ background: habit.color }} aria-hidden="true" />
+                          {(habit.subHabits?.length ?? 0) > 0 && (
+                            <button
+                              type="button"
+                              className="habit-subs-expand"
+                              onClick={() => setExpandedSubs((prev) => prev.includes(habit.id) ? prev.filter((id) => id !== habit.id) : [...prev, habit.id])}
+                              title={expandedSubs.includes(habit.id) ? 'Replier les sous-coches' : `Déplier les sous-coches (${habit.subHabits!.length})`}
+                              aria-label={expandedSubs.includes(habit.id) ? 'Replier les sous-coches' : 'Déplier les sous-coches'}
+                            >
+                              {expandedSubs.includes(habit.id) ? '▾' : '▸'}
+                            </button>
+                          )}
                           {editingHabitId === habit.id ? (
                             <input
                               className="habit-name-input"
@@ -1453,12 +2154,20 @@ const DEFAULT_CATEGORIES = [
                             <span
                               className="habit-name"
                               onClick={() => setEditingHabitId(habit.id)}
-                              title="Click to rename"
+                              title={`${habit.name} — cliquer pour renommer`}
                             >
                               {habit.name}
                               {hs && hs.currentStreak >= 3 && (
                                 <span className="flame-chip" title={`Série en cours : ${hs.currentStreak} j`}>🔥{hs.currentStreak}</span>
                               )}
+                              {gridAutoOn && (() => {
+                                const m = checkTimeMap.get(habit.id);
+                                return m !== undefined ? (
+                                  <span className="checktime-chip" title={`Tu coches « ${habit.name} » vers ${formatCheckTime(m)} en général — la grille suit cet ordre`}>
+                                    ~{formatCheckTime(m)}
+                                  </span>
+                                ) : null;
+                              })()}
                               {habit.focusMonth && (
                                 <span className="focus-badge" title={`Focus of ${habit.focusMonth}`}><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/></svg></span>
                               )}
@@ -1478,7 +2187,7 @@ const DEFAULT_CATEGORIES = [
                               <span
                                 className="habit-stack-badge"
                                 title={`${whenLabel} ${parent.name}`}
-                                onClick={() => setFocusHabitIdx(habits.findIndex((h) => h.id === parent.id))}
+                                onClick={() => setFocusHabitIdx(orderedHabits.findIndex((h) => h.id === parent.id))}
                               >
                                 {whenLabel} {parent.name}
                               </span>
@@ -1496,18 +2205,33 @@ const DEFAULT_CATEGORIES = [
                               <option key={c.id} value={c.id}>{c.emoji} {c.name}</option>
                             ))}
                           </select>
-                          <button
-                            className="habit-archive"
-                            onClick={() => {
-                              archiveHabit(habit.id);
-                              setUndoArchive({ id: habit.id, name: habit.name });
-                            }}
-                            title="Archive"
-                          >
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                              <polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/>
-                            </svg>
-                          </button>
+                          {habit.archived ? (
+                            <button
+                              className="habit-restore"
+                              onClick={() => {
+                                updateHabit(habit.id, { archived: false });
+                                showToast(`↩ « ${habit.name} » restaurée`);
+                              }}
+                              title={`Restaurer « ${habit.name} » dans les actives`}
+                            >
+                              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                <polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 102.13-9.36L1 10"/>
+                              </svg>
+                            </button>
+                          ) : (
+                            <button
+                              className="habit-archive"
+                              onClick={() => {
+                                archiveHabit(habit.id);
+                                setUndoArchive({ id: habit.id, name: habit.name });
+                              }}
+                              title="Archive"
+                            >
+                              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                <polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/>
+                              </svg>
+                            </button>
+                          )}
                           <button
                             className={`habit-chaos-btn ${(habit.chaosLinks?.length ?? 0) > 0 || habit.chaosDimension ? 'linked' : ''}`}
                             onClick={() => openChaosEditor(habit)}
@@ -1555,15 +2279,182 @@ const DEFAULT_CATEGORIES = [
                               const isOpening = editingWhyHabitId !== habit.id;
                               setEditingWhyHabitId(isOpening ? habit.id : null);
                               setEditWhyText(''); // always reset when toggling
+                              setEditIfThenCue('');
+                              setEditIfThenAction('');
+                              setWoopOpenHabitId(null);
+                              setWoopDraft({ wish: '', outcome: '', obstacle: '', cue: '', action: '' });
+                              setContextCueDraft(isOpening ? (habit.contextCue ?? '') : '');
                             }}
                             title={(habit.why?.length ?? 0) > 0 ? `${habit.why!.length} intention(s)` : 'Add intentions (why?)'}
                           >
                             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M9.66 2.97a10 10 0 104.68 0"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>
                           </button>
+                          <button
+                            className={`habit-subs-btn ${(habit.subHabits?.length ?? 0) > 0 ? 'has-subs' : ''}`}
+                            onClick={() => {
+                              const isOpening = editingSubsHabitId !== habit.id;
+                              setEditingSubsHabitId(isOpening ? habit.id : null);
+                              setNewSubText(''); // always reset when toggling
+                              if (isOpening && (habit.subHabits?.length ?? 0) > 0 && !expandedSubs.includes(habit.id)) {
+                                setExpandedSubs((prev) => [...prev, habit.id]);
+                              }
+                            }}
+                            title={(habit.subHabits?.length ?? 0) > 0 ? `${habit.subHabits!.length} sous-coche(s) — ex : working while depressed` : 'Ajouter des sous-coches (validation douce 🌗)'}
+                          >
+                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+                          </button>
+                          <button
+                            type="button"
+                            className={`habit-predictors-btn ${(habit.successPredictors?.length ?? 0) > 0 ? 'linked' : ''}`}
+                            onClick={() => setEditingPredictorsHabitId(editingPredictorsHabitId === habit.id ? null : habit.id)}
+                            title={(habit.successPredictors?.length ?? 0) > 0
+                              ? `${habit.successPredictors!.length} prédicteur${habit.successPredictors!.length > 1 ? 's' : ''} de réussite`
+                              : 'Prédicteurs de réussite — habitudes/sous-coches qui font monter le taux de réussite de celle-ci'}
+                          >
+                            <Icon name="target" size={12} />
+                          </button>
                         </div>
+                        {(habit.successPredictors?.length ?? 0) > 0 && (() => {
+                          const units = resolvePredictorUnits(habit.successPredictors, habits);
+                          if (units.length === 0) return null;
+                          return (
+                            <div className="habit-predictor-chips">
+                              <span className="habit-predictor-label"><Icon name="target" size={11} /> Prédicteurs</span>
+                              {units.map((u) => {
+                                const done = unitDoneToday(u, allCheckIns, today);
+                                return (
+                                  <span
+                                    key={u.id}
+                                    className={`predictor-chip${done ? ' is-done' : ''}`}
+                                    title={`${u.kind === 'sub' ? `Sous-coche de « ${u.habitName} »` : 'Habitude'} · ${done ? 'fait aujourd’hui' : 'pas encore fait aujourd’hui'}`}
+                                  >
+                                    <span className="predictor-dot" style={{ background: u.color }} aria-hidden="true" />
+                                    {u.kind === 'sub' ? `${u.habitName} › ${u.label}` : u.label}
+                                    {' '}{done ? '✓' : '○'}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          );
+                        })()}
+                        {editingPredictorsHabitId === habit.id && (
+                          <PredictorEditor
+                            target={habit}
+                            habits={habits}
+                            checkIns={allCheckIns}
+                            onClose={() => setEditingPredictorsHabitId(null)}
+                          />
+                        )}
                         {editingWhyHabitId === habit.id && (
                           <div className="habit-why-edit">
-                            <div className="why-header">Why do you do "{habit.name}"?</div>
+                            <div className="why-ifthen-section">
+                              <div className="why-header" title="Wood & Neal (2007) / Gardner (2022) : le contexte déclenche l’habitude">
+                                Contexte déclencheur <span className="why-ifthen-hint">(où / quand ?)</span>
+                              </div>
+                              {habit.contextCue && (
+                                <div className="why-row">
+                                  <span className="why-text">{habit.contextCue}</span>
+                                  <button
+                                    className="why-remove"
+                                    onClick={() => updateHabit(habit.id, { contextCue: undefined })}
+                                    title="Retirer le contexte"
+                                  >×</button>
+                                </div>
+                              )}
+                              <div className="why-add-row">
+                                <input
+                                  className="why-input"
+                                  placeholder="ex. après le café, au bureau, avant le coucher"
+                                  maxLength={100}
+                                  value={contextCueDraft}
+                                  onChange={(e) => setContextCueDraft(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' && contextCueDraft.trim()) {
+                                      updateHabit(habit.id, { contextCue: contextCueDraft.trim() });
+                                    }
+                                  }}
+                                />
+                                <button
+                                  className="btn btn-sm btn-primary"
+                                  disabled={!contextCueDraft.trim()}
+                                  onClick={() => {
+                                    if (!contextCueDraft.trim()) return;
+                                    updateHabit(habit.id, { contextCue: contextCueDraft.trim() });
+                                  }}
+                                >OK</button>
+                              </div>
+                            </div>
+                            <div className="why-ifthen-section">
+                              <div className="why-header" title="Wang et al. (2021) : Wish, Outcome, Obstacle, Plan">
+                                WOOP / MCII <span className="why-ifthen-hint">(contraster souhait et obstacle, puis si-alors)</span>
+                              </div>
+                              {habit.woop ? (
+                                <div className="woop-summary">
+                                  <div><strong>Souhait :</strong> {habit.woop.wish}</div>
+                                  <div><strong>Résultat :</strong> {habit.woop.outcome}</div>
+                                  <div><strong>Obstacle :</strong> {habit.woop.obstacle}</div>
+                                  <div><strong>Plan :</strong> Si <em>{habit.woop.cue}</em> → <strong>{habit.woop.action}</strong></div>
+                                  <div className="research-tool-actions">
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-ghost"
+                                      onClick={() => {
+                                        setWoopDraft({ ...habit.woop! });
+                                        setWoopOpenHabitId(habit.id);
+                                      }}
+                                    >Modifier</button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-ghost"
+                                      onClick={() => updateHabit(habit.id, { woop: undefined })}
+                                    >Retirer</button>
+                                  </div>
+                                </div>
+                              ) : null}
+                              {woopOpenHabitId === habit.id ? (
+                                <div className="woop-form">
+                                  {([
+                                    ['wish', 'Souhait (W) — ex. être plus constant'],
+                                    ['outcome', 'Résultat (O) — ex. me sentir fier et lucide'],
+                                    ['obstacle', 'Obstacle (O) — ex. le soir, je scrolle'],
+                                    ['cue', 'Si… (plan) — ex. il est 22h et je suis sur le canapé'],
+                                    ['action', 'Alors… (plan) — ex. je pose le téléphone au bureau'],
+                                  ] as const).map(([key, placeholder]) => (
+                                    <input
+                                      key={key}
+                                      className="why-input"
+                                      placeholder={placeholder}
+                                      maxLength={MAX_WOOP_TEXT}
+                                      value={woopDraft[key]}
+                                      onChange={(e) => setWoopDraft((prev) => ({ ...prev, [key]: e.target.value }))}
+                                    />
+                                  ))}
+                                  <div className="research-tool-actions">
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-primary"
+                                      onClick={() => handleWoopSave(habit.id)}
+                                      disabled={!woopDraft.wish.trim() || !woopDraft.outcome.trim() || !woopDraft.obstacle.trim() || !woopDraft.cue.trim() || !woopDraft.action.trim()}
+                                    >Enregistrer le WOOP</button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-ghost"
+                                      onClick={() => { setWoopOpenHabitId(null); setWoopDraft({ wish: '', outcome: '', obstacle: '', cue: '', action: '' }); }}
+                                    >Annuler</button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-ghost"
+                                  onClick={() => {
+                                    setWoopDraft(habit.woop ?? { wish: '', outcome: '', obstacle: '', cue: '', action: '' });
+                                    setWoopOpenHabitId(habit.id);
+                                  }}
+                                >{habit.woop ? 'Modifier le WOOP' : '+ Créer un WOOP / MCII'}</button>
+                              )}
+                            </div>
+                            <div className="why-header">Pourquoi fais-tu « {habit.name} » ?</div>
                             {(habit.why ?? []).map((w, i) => (
                               <div key={i} className="why-row">
                                 <span className="why-text">{w}</span>
@@ -1573,7 +2464,7 @@ const DEFAULT_CATEGORIES = [
                                     const updated = (habit.why ?? []).filter((_, j) => j !== i);
                                     updateHabit(habit.id, { why: updated.length > 0 ? updated : undefined });
                                   }}
-                                  title="Remove"
+                                  title="Retirer"
                                 >×</button>
                               </div>
                             ))}
@@ -1581,7 +2472,7 @@ const DEFAULT_CATEGORIES = [
                               <div className="why-add-row">
                                 <input
                                   className="why-input"
-                                  placeholder="e.g. To feel energized..."
+                                  placeholder="ex. Pour me sentir énergique…"
                                   value={editWhyText}
                                   onChange={(e) => setEditWhyText(e.target.value)}
                                   onKeyDown={(e) => {
@@ -1602,10 +2493,93 @@ const DEFAULT_CATEGORIES = [
                                       setEditWhyText('');
                                     }
                                   }}
-                                >Add</button>
+                                >Ajouter</button>
                               </div>
                             )}
-                            <button className="why-close" onClick={() => setEditingWhyHabitId(null)}>Done</button>
+                            <div className="why-ifthen-section">
+                              <div className="why-header" title="Intentions d'implémentation (Gollwitzer) : lier un signal à une micro-action double le suivi">Si… alors… <span className="why-ifthen-hint">(se déclenche tout seul les mauvais jours)</span></div>
+                              {(habit.ifThen ?? []).map((p, i) => (
+                                <div key={i} className="why-row">
+                                  <span className="why-text">Si <em>{p.cue}</em> → <strong>{p.action}</strong></span>
+                                  <button
+                                    className="why-remove"
+                                    onClick={() => {
+                                      const updated = (habit.ifThen ?? []).filter((_, j) => j !== i);
+                                      updateHabit(habit.id, { ifThen: updated.length > 0 ? updated : undefined });
+                                    }}
+                                    title="Retirer"
+                                  >×</button>
+                                </div>
+                              ))}
+                              {(habit.ifThen?.length ?? 0) < MAX_IF_THEN && (
+                                <div className="why-add-row ifthen-add-row">
+                                  <input
+                                    className="why-input"
+                                    placeholder="Si… (ex. je suis vidé le soir)"
+                                    value={editIfThenCue}
+                                    onChange={(e) => setEditIfThenCue(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') handleIfThenAdd(habit.id);
+                                      if (e.key === 'Escape') setEditingWhyHabitId(null);
+                                    }}
+                                  />
+                                  <input
+                                    className="why-input"
+                                    placeholder="…alors (ex. j'ouvre Work-doux 10 min)"
+                                    value={editIfThenAction}
+                                    onChange={(e) => setEditIfThenAction(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') handleIfThenAdd(habit.id);
+                                      if (e.key === 'Escape') setEditingWhyHabitId(null);
+                                    }}
+                                  />
+                                  <button className="btn btn-sm btn-primary" onClick={() => handleIfThenAdd(habit.id)}>Ajouter</button>
+                                </div>
+                              )}
+                            </div>
+                            <button className="why-close" onClick={() => setEditingWhyHabitId(null)}>Terminé</button>
+                          </div>
+                        )}
+                        {editingSubsHabitId === habit.id && (
+                          <div className="habit-subs-edit">
+                            <div className="why-header">Sous-coches de "{habit.name}" — cocher = validation douce 🌗 (le streak survit)</div>
+                            {(habit.subHabits ?? []).map((s) => (
+                              <div key={s.id} className="why-row">
+                                <span className="why-text">↳ {s.label}</span>
+                                <button
+                                  className="why-remove"
+                                  onClick={() => deleteSubHabit(habit.id, s.id)}
+                                  title="Supprimer cette sous-coche"
+                                >×</button>
+                              </div>
+                            ))}
+                            {(habit.subHabits?.length ?? 0) < MAX_SUB_HABITS && (
+                              <div className="why-add-row">
+                                <input
+                                  className="why-input"
+                                  placeholder="ex. working while depressed · 10 min"
+                                  value={newSubText}
+                                  onChange={(e) => setNewSubText(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' && newSubText.trim()) {
+                                      addSubHabit(habit.id, newSubText.trim());
+                                      setNewSubText('');
+                                    }
+                                    if (e.key === 'Escape') setEditingSubsHabitId(null);
+                                  }}
+                                />
+                                <button
+                                  className="btn btn-sm btn-primary"
+                                  onClick={() => {
+                                    if (newSubText.trim()) {
+                                      addSubHabit(habit.id, newSubText.trim());
+                                      setNewSubText('');
+                                    }
+                                  }}
+                                >Ajouter</button>
+                              </div>
+                            )}
+                            <button className="why-close" onClick={() => setEditingSubsHabitId(null)}>Terminé</button>
                           </div>
                         )}
                         {editingChaosHabitId === habit.id && (
@@ -1622,14 +2596,10 @@ const DEFAULT_CATEGORIES = [
                                     }}
                                     className="chaos-select-sm"
                                   >
-                                    <option value="">— None (unlink) —</option>
-                                    <option value="physical">Physical</option>
-                                    <option value="financial">Financial</option>
-                                    <option value="social">Social</option>
-                                    <option value="structural">Structural</option>
-                                    <option value="spiritual">Spiritual</option>
-                                    <option value="emotional">Emotional</option>
-                                    <option value="energy">Energy</option>
+                                    <option value="">— Aucune (délier) —</option>
+                                    {getChaosDimensions().map((d) => (
+                                      <option key={d.id} value={d.id}>{d.name}</option>
+                                    ))}
                                   </select>
                                   <input
                                     type="number" min="1" max="100"
@@ -1677,20 +2647,34 @@ const DEFAULT_CATEGORIES = [
                                 </button>
                               )}
                             </div>
-                            <span className="chaos-edit-label">if missed ≥</span>
+                            <span className="chaos-edit-label">si manquée ≥</span>
                             <input type="number" min="1" max="90" value={Number.isFinite(editChaosThreshold) ? editChaosThreshold : ''} onChange={(e) => {
                               const raw = e.target.value;
                               if (raw === '') { setEditChaosThreshold(NaN); return; }
                               setEditChaosThreshold(parseInt(raw, 10));
-                            }} className="chaos-input-sm" title="Days" />
-                            <span className="chaos-edit-label">days</span>
+                            }} className="chaos-input-sm" title={editChaosPerWeek < 7 ? 'Séances manquées' : 'Jours manqués'} />
+                            <span className="chaos-edit-label">{editChaosPerWeek < 7 ? 'séances' : 'jours'}</span>
+                            <select
+                              className="chaos-select-sm"
+                              value={editChaosPerWeek}
+                              onChange={(e) => setEditChaosPerWeek(parseInt(e.target.value, 10))}
+                              title="Fréquence attendue : une habitude 3×/sem ne doit pas chauffer après 2 jours calendaires"
+                            >
+                              <option value={7}>Quotidien</option>
+                              <option value={6}>6×/sem</option>
+                              <option value={5}>5×/sem</option>
+                              <option value={4}>4×/sem</option>
+                              <option value={3}>3×/sem</option>
+                              <option value={2}>2×/sem</option>
+                              <option value={1}>1×/sem</option>
+                            </select>
                             <button className="btn btn-sm btn-primary" onClick={saveChaosEditor}>OK</button>
-                            <button className="btn btn-sm btn-ghost" onClick={() => setEditingChaosHabitId(null)}>Cancel</button>
+                            <button className="btn btn-sm btn-ghost" onClick={() => setEditingChaosHabitId(null)}>Annuler</button>
                           </div>
                         )}
                         {editingStackParentId === habit.id && (
                           <div className="habit-stack-edit">
-                            <span className="stack-edit-label">When:</span>
+                            <span className="stack-edit-label">Quand :</span>
                             <select
                               className="stack-select-sm"
                               value={habit.stackWhen ?? 'after'}
@@ -1700,11 +2684,11 @@ const DEFAULT_CATEGORIES = [
                                 }
                               }}
                             >
-                              <option value="before">⬆ Before</option>
-                              <option value="after">⬇ After</option>
-                              <option value="with">↔ With</option>
+                              <option value="before">⬆ Avant</option>
+                              <option value="after">⬇ Après</option>
+                              <option value="with">↔ Avec</option>
                             </select>
-                            <span className="stack-edit-label">from:</span>
+                            <span className="stack-edit-label">de :</span>
                             <select
                               className="stack-select-sm"
                               value={habit.stackParent ?? ''}
@@ -1717,7 +2701,7 @@ const DEFAULT_CATEGORIES = [
                                 }
                               }}
                             >
-                              <option value="">— None (remove from stack) —</option>
+                              <option value="">— Aucune (retirer) —</option>
                               {habits
                                 .filter((h) => h.id !== habit.id && !h.archived)
                                 .sort((a, b) => a.name.localeCompare(b.name))
@@ -1729,7 +2713,7 @@ const DEFAULT_CATEGORIES = [
                               className="btn btn-sm btn-ghost"
                               onClick={() => setEditingStackParentId(null)}
                             >
-                              Done
+                              Terminé
                             </button>
                           </div>
                         )}
@@ -1739,6 +2723,8 @@ const DEFAULT_CATEGORIES = [
                         const isToday = isCurrentMonth && h.day === todayDay;
                         const isFocused = keyboardUsed && focusDay === h.day && focusHabitIdx === habitIdx;
                         const dateKey = `${year}-${String(month + 1).padStart(2, '0')}-${String(h.day).padStart(2, '0')}`;
+                        const dayRecord = monthRecords.get(habit.id)?.get(h.day);
+                        const partial = !!dayRecord && isPartialCheckIn(dayRecord);
                         const currentCount = checked ? getCheckInCount(habit.id, dateKey) : 0;
                         // Note indicator
                         const noteKey = `${habit.id}::${dateKey}`;
@@ -1750,20 +2736,23 @@ const DEFAULT_CATEGORIES = [
                         // Count badge only shown when multi-click is on: in simple
                         // toggle mode the count is always 1 (or 0) and a number
                         // next to the checkmark would just be visual noise.
+                        // NOTE: the count is STATE, not decoration — it stays
+                        // visible even in minimal mode (hiding it made
+                        // multi-click look "disappeared").
                         const showCount = isMultiClick && currentCount >= 1;
                         // Goal-plan circle: this day is part of a catch-up/next-month
                         // plan computed by the deep engine for THIS habit.
                         const cellIso = `${year}-${String(month + 1).padStart(2, '0')}-${String(h.day).padStart(2, '0')}`;
-                        const planKind = !checked ? planDatesByHabit.get(habit.id)?.get(cellIso) : undefined;
+                        const planKind = !gridMinimal && !checked ? planDatesByHabit.get(habit.id)?.get(cellIso) : undefined;
                         return (
                           <td
                             key={h.day}
-                            className={`col-day ${isToday ? 'today' : ''} ${isFocused ? 'focused' : ''}`}
+                            className={`col-day ${isToday ? 'today' : ''} ${isFocused ? 'focused' : ''} ${h.weekend ? 'weekend' : ''}`}
                             onClick={(e) => handleCellClick(habit.id, h.day, isMultiClick, e.ctrlKey || e.metaKey, e.shiftKey)}
                             onContextMenu={(e) => handleCellContextMenu(e, habit.id, habit.name, h.day)}
-                            title={hasNote ? noteTooltip : isMultiClick ? `Click +1 · Shift+Click −1 · Ctrl+Click reset · Right-click note` : `Click to toggle · Right-click to add note`}
+                            title={partial ? `Partiel (doux) 🌗 — validé via sous-coche(s) · clic = validation complète · Clic droit = note` : hasNote ? noteTooltip : isMultiClick ? `Clic +1 · Maj+Clic −1 · Ctrl+Clic reset · Clic droit = note` : `Cliquer pour cocher · Clic droit pour noter`}
                           >
-                            <div className={`day-cell ${checked ? 'checked' : ''} ${hasNote ? 'has-note' : ''} ${planKind === 'go' ? 'plan-target' : ''} ${planKind === 'risk' ? 'plan-risk' : ''} ${missedYesterday && isToday && !checked ? 'recovery-day' : ''}`}>
+                            <div className={`day-cell ${checked ? 'checked' : ''} ${partial ? 'partial' : ''} ${!gridMinimal && hasNote ? 'has-note' : ''} ${planKind === 'go' ? 'plan-target' : ''} ${planKind === 'risk' ? 'plan-risk' : ''} ${!gridMinimal && missedYesterday && isToday && !checked ? 'recovery-day' : ''}`}>
                               {checked && (
                                 <svg className="check-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
                                   <polyline points="5,13 10,18 19,7"/>
@@ -1772,7 +2761,7 @@ const DEFAULT_CATEGORIES = [
                               {showCount && (
                                 <span className="day-cell-count">{currentCount}</span>
                               )}
-                              {hasNote && <span className="day-cell-note-dot" title={noteTooltip}>{noteCount > 1 ? noteCount : '●'}</span>}
+                              {!gridMinimal && hasNote && <span className="day-cell-note-dot" title={noteTooltip}>{noteCount > 1 ? noteCount : '●'}</span>}
                             </div>
                           </td>
                         );
@@ -1796,9 +2785,29 @@ const DEFAULT_CATEGORIES = [
                           <span
                             className="goal-number"
                             onClick={() => handleGoalClick(habit.id, goal)}
-                            title="Click to set goal"
+                            title="Cliquer pour définir l'objectif"
                           >
                             {goal}
+                          </span>
+                        )}
+                        {goal > 0 && (
+                          <button
+                            type="button"
+                            className="goal-unit-toggle"
+                            onClick={(e) => { e.stopPropagation(); updateHabit(habit.id, { goalUnit: goalUnitDays ? 'executions' : 'days' }); }}
+                            title={goalUnitDays
+                              ? "Objectif compté en JOURS réussis ce mois-ci (ex : no-fap → 1 jour réussi/mois) — cliquer pour compter les exécutions"
+                              : "Objectif compté en EXÉCUTIONS ce mois-ci — cliquer pour compter les jours réussis"}
+                          >
+                            {goalUnitDays ? 'jours' : 'fois'}
+                          </button>
+                        )}
+                        {hs && hs.monthlyStreak >= 1 && (
+                          <span
+                            className="goal-monthly-streak"
+                            title={`${hs.monthlyStreak} mois d'affilée avec l'objectif mensuel atteint — la série survit aux jours ratés\nDerniers mois : ${hs.monthlyHistory.map((m) => m.tracked ? (m.met ? '✅' : (m.inProgress ? '…' : '❌')) : '·').join(' ')}`}
+                          >
+                            🌙{hs.monthlyStreak}
                           </span>
                         )}
                         {(() => {
@@ -1816,17 +2825,70 @@ const DEFAULT_CATEGORIES = [
                       </td>
                       <td className="col-achieved">
                         <div className="achieved-cell">
-                          <span className="achieved-number" title={`${activeDays}d active · ${totalExecs} total`}>
-                            {goal > 0 ? `${totalExecs}/${goal}` : `${totalExecs}`}
+                          {(() => {
+                            let doux = 0;
+                            for (const rec of (monthRecords.get(habit.id)?.values() ?? [])) {
+                              if (isPartialCheckIn(rec)) doux++;
+                            }
+                            if (doux === 0) return null;
+                            return (
+                              <span
+                                className="achieved-doux"
+                                title={`${doux} validation${doux > 1 ? 's' : ''} douce${doux > 1 ? 's' : ''} ce mois-ci — le streak a survécu aux mauvais jours. C'est une réussite, pas un rabais.`}
+                              >
+                                🌗{doux}
+                              </span>
+                            );
+                          })()}
+                          <span
+                            className="achieved-number"
+                            title={goalUnitDays
+                              ? `${activeDays} jour${activeDays !== 1 ? 's' : ''} actif${activeDays !== 1 ? 's' : ''} · ${totalExecs} exécution${totalExecs !== 1 ? 's' : ''} au total`
+                              : `${activeDays}j actifs · ${totalExecs} au total`}
+                          >
+                            {goal > 0 ? `${goalValue}/${goal}` : `${goalValue}`}
                           </span>
                           {goal > 0 && (
-                            <div className="achieved-bar" style={{ '--pct': `${Math.min(100, Math.round((totalExecs / goal) * 100))}%` } as React.CSSProperties}>
+                            <div className="achieved-bar" style={{ '--pct': `${Math.min(100, Math.round((goalValue / goal) * 100))}%` } as React.CSSProperties}>
                               <div className="achieved-bar-fill" />
                             </div>
                           )}
                         </div>
                       </td>
                     </DraggableHabitRow>
+                    {expandedSubs.includes(habit.id) && (habit.subHabits ?? []).map((sub) => (
+                      <tr key={sub.id} className="sub-habit-row">
+                        <td className="col-drag-handle" />
+                        <td className="col-habits sub-habit-cell" title={sub.label}>
+                          <span className="sub-habit-label">↳ {sub.label}</span>
+                        </td>
+                        {dayHeaders.map((dh) => {
+                          const subRec = monthRecords.get(habit.id)?.get(dh.day);
+                          const subDone = !!subRec?.subIds?.includes(sub.id);
+                          const subDateKey = parseDateStr(year, month, dh.day);
+                          const subIsToday = isCurrentMonth && dh.day === todayDay;
+                          return (
+                            <td
+                              key={dh.day}
+                              className={`col-day sub-day ${subIsToday ? 'today' : ''} ${dh.weekend ? 'weekend' : ''}`}
+                              onClick={() => { toggleSubCheck(habit.id, sub.id, subDateKey); }}
+                              title={`${sub.label} — ${subDone ? 'cochée, cliquer pour décocher' : 'cocher en mode doux 🌗'} · ${subDateKey}`}
+                            >
+                              <div className={`day-cell sub-cell ${subDone ? 'checked' : ''}`}>
+                                {subDone && (
+                                  <svg className="check-icon" viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round">
+                                    <polyline points="5,13 10,18 19,7"/>
+                                  </svg>
+                                )}
+                              </div>
+                            </td>
+                          );
+                        })}
+                        <td className="col-goal" />
+                        <td className="col-achieved" />
+                      </tr>
+                    ))}
+                    </React.Fragment>
                   );
                 })}
                     {/* Mood tracker row */}
@@ -1843,7 +2905,7 @@ const DEFAULT_CATEGORIES = [
                         return (
                           <td
                             key={h.day}
-                            className={`col-day mood-cell ${isToday ? 'today' : ''}`}
+                            className={`col-day mood-cell ${isToday ? 'today' : ''} ${h.weekend ? 'weekend' : ''}`}
                             onClick={() => {
                               const currentMood = getMood(dateKey);
                               const currentIdx = currentMood ? MOODS.findIndex(m => m.id === currentMood) : -1;
@@ -1876,7 +2938,7 @@ const DEFAULT_CATEGORIES = [
                         return (
                           <td
                             key={h.day}
-                            className={`col-day mood-cell energy-cell ${isToday ? 'today' : ''}`}
+                            className={`col-day mood-cell energy-cell ${isToday ? 'today' : ''} ${h.weekend ? 'weekend' : ''}`}
                             onClick={() => {
                               const cur = getEnergy(dateKey);
                               setEnergyPicker({ dateKey, label: `Jour ${h.day}`, value: cur ?? 50 });
@@ -1913,7 +2975,7 @@ const DEFAULT_CATEGORIES = [
                         return (
                           <td
                             key={h.day}
-                            className={`col-day mood-cell energy-cell ${isToday ? 'today' : ''}`}
+                            className={`col-day mood-cell energy-cell ${isToday ? 'today' : ''} ${h.weekend ? 'weekend' : ''}`}
                             onClick={() => {
                               const cur = getConcentration(dateKey);
                               setConcPicker({ dateKey, label: `Jour ${h.day}`, value: cur ?? 50 });
@@ -1950,7 +3012,7 @@ const DEFAULT_CATEGORIES = [
                         return (
                           <td
                             key={h.day}
-                            className={`col-day mood-cell energy-cell ${isToday ? 'today' : ''}`}
+                            className={`col-day mood-cell energy-cell ${isToday ? 'today' : ''} ${h.weekend ? 'weekend' : ''}`}
                             onClick={() => {
                               const cur = getDepression(dateKey);
                               setDepPicker({ dateKey, label: `Jour ${h.day}`, value: cur ?? 20 });
@@ -1984,121 +3046,12 @@ const DEFAULT_CATEGORIES = [
           )}
         </div>
 
-      ) : view === 'stats' ? (
-        <>
-          {/* Statistics View */}
-          <div className="stats-container">
-            {habits.length === 0 ? (
-              <p className="stats-empty">Add habits to see statistics.</p>
-            ) : (
-              <table className="stats-table">
-                <thead>
-                  <tr>
-                    <th>Habit</th>
-                    <th>Score</th>
-                    <th>Current</th>
-                    <th>Best</th>
-                    <th>Gap</th>
-                    <th>7d</th>
-                    <th>30d</th>
-                    <th>90d</th>
-                    <th>365d</th>
-                    <th>Total</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {habitStats.map((stat) => (
-                    <tr key={stat.habitId}>
-                      <td className="stats-habit-name">
-                        <span
-                          className="stats-color-dot"
-                          style={{ backgroundColor: stat.habitColor }}
-                        />
-                        {stat.habitName}
-                      </td>
-                      <td className="stats-number stats-score">
-                        <span className="score-value">{stat.score}</span>
-                      </td>
-                      <td className="stats-number stats-streak">
-                        {stat.currentStreak > 0 ? (
-                          <span className="streak-badge">{stat.currentStreak}d</span>
-                        ) : (
-                          <span className="streak-zero">--</span>
-                        )}
-                      </td>
-                      <td className="stats-number">
-                        {stat.longestStreak}d
-                        {stat.longestStreak > 0 && (
-                          <span className="stats-best-tag" title="All-time best"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></span>
-                        )}
-                      </td>
-                      <td className="stats-number stats-gap">
-                        {stat.longestGap > 0 ? `${stat.longestGap}d` : '—'}
-                      </td>
-                      <td className="stats-number">{stat.trackingDays >= 7 ? `${stat.completion7d}%` : '—'}</td>
-                      <td className="stats-number">{stat.trackingDays >= 14 ? `${stat.completion30d}%` : '—'}</td>
-                      <td className="stats-number">{stat.trackingDays >= 30 ? `${stat.completion90d}%` : '—'}</td>
-                      <td className="stats-number">{stat.trackingDays >= 60 ? `${stat.completion365d}%` : '—'}</td>
-                      <td className="stats-number">{stat.totalChecks}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-
-            {/* Per-habit heatmaps + sparklines for visual context */}
-            {habits.length > 0 && (
-              <div className="stats-heatmaps">
-                <h3 className="stats-section-title">Activity (last 365 days)</h3>
-                <p className="stats-section-hint">
-                  Pastel cells = completed days. Grey outline = explicit miss. Pale = before tracking started.
-                </p>
-                {habits.map((habit) => (
-                  <div key={habit.id} className="stats-heatmap-row">
-                    <div className="stats-heatmap-label">
-                      <span
-                        className="stats-color-dot"
-                        style={{ backgroundColor: habit.color }}
-                      />
-                      <span className="stats-heatmap-name">{habit.name}</span>
-                    </div>
-                    <div className="stats-heatmap-and-spark">
-                      <Heatmap habit={habit} checkIns={allCheckIns} />
-                      <Sparkline habit={habit} checkIns={allCheckIns} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* Life Aspect Ratings (Capacities) — v0.3.2 */}
-            <CapacitiesSummary habits={habits} allCheckIns={allCheckIns} />
-          </div>
-        </>
-      ) : view === 'history' ? (
-        <HistoryView checkIns={allCheckIns} habits={habits} />
-      ) : view === 'year' ? (
-        <YearView habits={habits} checkIns={allCheckIns} />
-      ) : view === 'challenge' ? (
-        <ChallengeView habits={habits} checkIns={allCheckIns} />
-      ) : view === 'stacks' ? (
-        <StacksView
-          checkIns={allCheckIns}
-          habits={habits}
-          onSetParent={(childId, parentId, when) => {
-            if (parentId) linkHabitToParentStore(childId, parentId, when ?? 'after');
-            else unlinkHabitFromParentStore(childId);
-          }}
-        />
       ) : view === 'insights' ? (
-        <InsightsView habits={habits} checkIns={allCheckIns} deepInsights={deepInsights} todayDirective={todayDirective} onLink={(childId, parentId) => {
-          if (parentId) linkHabitToParentStore(childId, parentId);
-          else void unlinkHabitFromParentStore(childId);
-        }} onView={(newView) => setView(newView)} />
-      ) : view === 'mantras' ? (
-        <MantraView />
+        <InsightsHubRoute habits={habits} checkIns={allCheckIns} onView={(newView) => setView(newView)} />
       ) : view === 'achievements' ? (
         <AchievementsView />
+      ) : view === 'wrapped' ? (
+        <YearWrappedView />
       ) : view === 'settings' ? (
         <SettingsView
           darkMode={darkMode}
@@ -2130,41 +3083,15 @@ const DEFAULT_CATEGORIES = [
               }).catch((e) => alert('Restore failed: ' + e))
             ).catch((e) => alert('Restore failed: ' + e));
           }}
-          onViewMantras={() => setView('mantras')}
         />
-      ) : view === 'skills' ? (
-        <SkillsView />
-      ) : view === 'experiments' ? (
-        <ExperimentsView />
-      ) : view === 'urges' ? (
-        <UrgeSurfingView />
-      ) : view === 'journal' ? (
-        <JournalView />
-      ) : view === 'psycho' ? (
-        <div className="psycho-window">
-          <div className="psycho-window-header">
-            <h2>🧠 Psychoanalyse</h2>
-            <p className="journal-subtitle">
-              Vos mécanismes psychologiques vus à travers plusieurs écoles, et ce qui fonctionne pour vous.
-            </p>
-          </div>
-          <PsychoanalysisView />
-          <LeversView />
-        </div>
-      ) : view === 'projects' ? (
-        <ProjectsView />
-      ) : view === 'knowledge' ? (
-        <KnowledgeView />
-      ) : view === 'obsidian' ? (
-        <ObsidianView />
-      ) : view === 'missions' ? (
-        <MissionsView />
       ) : view === 'correlations' ? (
         <CorrelationsView />
-      ) : view === 'gains' ? (
-        <GainsView />
+      ) : view === 'principles' ? (
+        <PrinciplesView />
+      ) : view === 'emotions' ? (
+        <EmotionalProcessingView />
       ) : (
-        <ChaosView />
+        <ChaosView onNavigate={setView} />
       )}
       </div>
 
@@ -2443,7 +3370,7 @@ const DEFAULT_CATEGORIES = [
             <div className="add-habit-form">
               <input
                 className="new-habit-input"
-                placeholder="Habit name..."
+                placeholder="Nom de l'habitude..."
                 value={newHabitName}
                 onChange={(e) => setNewHabitName(e.target.value)}
                 autoFocus
@@ -2452,8 +3379,8 @@ const DEFAULT_CATEGORIES = [
                   if (e.key === 'Escape') { resetNewHabitForm(); }
                 }}
               />
-              <button className="btn btn-sm btn-primary" onClick={handleAddHabit}>Add</button>
-              <button className="btn btn-sm btn-ghost" onClick={resetNewHabitForm}>Cancel</button>
+              <button className="btn btn-sm btn-primary" onClick={handleAddHabit}>Ajouter</button>
+              <button className="btn btn-sm btn-ghost" onClick={resetNewHabitForm}>Annuler</button>
             </div>
             <div className="new-habit-chaos">
               <label className="chaos-toggle">
@@ -2462,7 +3389,7 @@ const DEFAULT_CATEGORIES = [
                   checked={newHabitChaosEnabled}
                   onChange={(e) => setNewHabitChaosEnabled(e.target.checked)}
                 />
-                <span>Link to chaos dimension</span>
+                <span>Lier à une dimension Chaos</span>
               </label>
               {newHabitChaosEnabled && (
                 <div className="chaos-config">
@@ -2471,13 +3398,9 @@ const DEFAULT_CATEGORIES = [
                     value={newHabitChaosDimension}
                     onChange={(e) => setNewHabitChaosDimension(e.target.value)}
                   >
-                    <option value="physical">Physical</option>
-                    <option value="financial">Financial</option>
-                    <option value="social">Social</option>
-                    <option value="structural">Structural</option>
-                    <option value="spiritual">Spiritual</option>
-                    <option value="emotional">Emotional</option>
-                    <option value="energy">Energy</option>
+                    {getChaosDimensions().map((d) => (
+                      <option key={d.id} value={d.id}>{d.name}</option>
+                    ))}
                   </select>
                   <label className="chaos-field">
                     Impact %
@@ -2490,7 +3413,24 @@ const DEFAULT_CATEGORIES = [
                     />
                   </label>
                   <label className="chaos-field">
-                    Missed ≥ days
+                    Fréquence
+                    <select
+                      className="chaos-select"
+                      value={newHabitChaosPerWeek}
+                      onChange={(e) => setNewHabitChaosPerWeek(parseInt(e.target.value, 10))}
+                      title="Combien de fois par semaine cette habitude devrait-elle être faite ?"
+                    >
+                      <option value={7}>Quotidien</option>
+                      <option value={6}>6×/sem</option>
+                      <option value={5}>5×/sem</option>
+                      <option value={4}>4×/sem</option>
+                      <option value={3}>3×/sem</option>
+                      <option value={2}>2×/sem</option>
+                      <option value={1}>1×/sem</option>
+                    </select>
+                  </label>
+                  <label className="chaos-field">
+                    Manquée ≥ {newHabitChaosPerWeek < 7 ? 'séances' : 'jours'}
                     <input
                       type="number"
                       min={1}
@@ -2500,7 +3440,9 @@ const DEFAULT_CATEGORIES = [
                     />
                   </label>
                   <span className="chaos-hint">
-                    Missing this habit for {newHabitChaosThreshold} day{newHabitChaosThreshold > 1 ? 's' : ''} adds +{newHabitChaosImpact}% to {newHabitChaosDimension}.
+                    {newHabitChaosPerWeek < 7
+                      ? `Rater ${newHabitChaosThreshold} séance${newHabitChaosThreshold > 1 ? 's' : ''} (${newHabitChaosPerWeek}×/sem attendues) ajoute +${newHabitChaosImpact}% à ${newHabitChaosDimension}.`
+                      : `Manquer cette habitude ${newHabitChaosThreshold} jour${newHabitChaosThreshold > 1 ? 's' : ''} ajoute +${newHabitChaosImpact}% à ${newHabitChaosDimension}.`}
                   </span>
                 </div>
               )}
@@ -2508,7 +3450,7 @@ const DEFAULT_CATEGORIES = [
             </div>
           ) : (
             <button className="btn btn-ghost" onClick={() => setShowNewHabitInput(true)}>
-              + New Habit
+              + Nouvelle habitude
             </button>
           )}
         </div>
@@ -2610,6 +3552,13 @@ const DEFAULT_CATEGORIES = [
       {showShortcuts && (
         <ShortcutsHelp onClose={() => setShowShortcuts(false)} />
       )}
+      {showTutorial && (
+        <TabTutorial
+          view={view}
+          onClose={() => setShowTutorial(false)}
+          onNavigate={(v) => { setView(v); setShowTutorial(false); }}
+        />
+      )}
 
       {/* Per-day check-in note popup */}
       {notePopup && (
@@ -2672,715 +3621,67 @@ const DEFAULT_CATEGORIES = [
         </div>
       )}
 
-      {/* Onboarding tutorial */}
-      {showOnboarding && <OnboardingHelp onDismiss={() => setShowOnboarding(false)} />}
-
     </div>
   );
 }
 
-// --- Insights View (inline component) ---
-function InsightsView({
+// --- Insights route : moteur réel computeInsights (src/insightsReal.ts) ---
+// La route ne transmet que les données brutes du store ; tous les calculs
+// (fenêtres fermées, séries, tests, liens fiables) vivent dans insightsReal.ts.
+function InsightsHubRoute({
   habits,
   checkIns,
-  onLink,
   onView,
-  deepInsights,
-  todayDirective: todayDirectiveProp,
 }: {
   habits: Habit[];
   checkIns: CheckIn[];
-  onLink: (childId: string, parentId: string | null) => void;
-  onView: (_v: 'grid' | 'stats' | 'correlations' | 'history' | 'stacks' | 'chaos' | 'insights' | 'mantras' | 'settings' | 'today' | 'year' | 'challenge' | 'experiments' | 'skills' | 'urges' | 'journal' | 'knowledge') => void;
-  todayDirective: { icon: string; text: string } | null;
-  deepInsights: DeepInsight[];
+  onView: (v: 'grid' | 'correlations') => void;
 }) {
-// Data change tick: urges/moods/levers/capacities are read via exportAllData()
-  // inside the memos below, so the deps alone (habits, checkIns) never recompute
-  // when those change. Subscribing to the store refreshes everything.
   const [storeTick, setStoreTick] = useState(0);
   useEffect(() => subscribe(() => setStoreTick((t) => t + 1)), []);
 
-  const { recommendations, generatedAt } = useMemo(
-    () => {
-      try {
-        const allData = exportAllData();
-        return generateInsights(habits, checkIns, new Date(), allData.moods ?? {}, {
-          urges: allData.urges ?? [],
-          capacities: allData.capacities ?? [],
-          capacityRatings: allData.capacityRatings ?? [],
-          experiments: allData.experiments ?? [],
-          notes: allData.notes ?? [],
-          journalEntries: allData.journalEntries ?? [],
-          reflections: allData.reflections ?? [],
-        });
-      } catch { return generateInsights(habits, checkIns); }
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [habits, checkIns, storeTick],
-  );
-
-  // Recommendation freshness: drop set-aside recs, rotate by day, cap the burst
-  // so the same headline doesn't loop forever (v0.6.1).
-  const dismissed = useMemo(() => {
-    try { return getDismissedRecs(); } catch { return []; }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storeTick]);
-  const visibleRecs = useMemo(
-    () => rotateRecommendations(recommendations, dismissed, new Date(), 10),
-    [recommendations, dismissed],
-  );
-  const dismissAll = recommendations.length > 0 && visibleRecs.length === 0;
-
-  // Compute correlations from available data
-  const correlations = useMemo(() => {
+  const snapshot = useMemo((): {
+    moods: Record<string, string>;
+    energies: Record<string, number>;
+    concentrations: Record<string, number>;
+    depressions: Record<string, number>;
+    capacities: Capacity[];
+    capacityRatings: CapacityRating[];
+  } => {
+    void habits;
+    void checkIns;
+    void storeTick;
     try {
       const allData = exportAllData();
-      const caps = (allData.capacities ?? []).map(c => ({ id: c.id, name: c.name }));
-      return computeCorrelations(habits, checkIns, allData.moods ?? {}, caps, allData.capacityRatings ?? [], allData.energies ?? {}, allData.concentrations ?? {});
-    } catch { return []; }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+      return {
+        moods: allData.moods ?? {},
+        energies: allData.energies ?? {},
+        concentrations: allData.concentrations ?? {},
+        depressions: allData.depressions ?? {},
+        capacities: allData.capacities ?? [],
+        capacityRatings: allData.capacityRatings ?? [],
+      };
+    } catch {
+      return { moods: {}, energies: {}, concentrations: {}, depressions: {}, capacities: [], capacityRatings: [] };
+    }
   }, [habits, checkIns, storeTick]);
 
-  const habitById = useMemo(() => {
-    const m = new Map<string, Habit>();
-    for (const h of habits) m.set(h.id, h);
-    return m;
-  }, [habits]);
-
-  // --- Ollama Deep Analysis (auto-runs on mount, debounced) ---
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiResponse, setAiResponse] = useState<string | null>(null);
-  const [aiStructured, setAiStructured] = useState<AiAnalysis | null>(null);
-  // v0.6.4: the AI's structured analysis becomes insight cards shown first,
-  // so Insights are also "based on the AI engine" — not just heuristics.
-  const aiInsights = useMemo(
-    () => (aiStructured ? aiAnalysisToInsights(aiStructured) : []),
-    [aiStructured],
-  );
-  const [aiError, setAiError] = useState<string | null>(null);
-  const [aiLastRun, setAiLastRun] = useState<number>(0);
-  // Conversational coach (v0.3.4): keeps a short chat history so the AI
-  // "remembers" the last analysis and can answer follow-up questions.
-  const [chatHistory, setChatHistory] = useState<AiChatMessage[]>([]);
-  const [chatInput, setChatInput] = useState('');
-  const [chatLoading, setChatLoading] = useState(false);
-  const aiRanRef = useRef(false);
-  const aiDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const runDeepAnalysis = useCallback(async (force = false) => {
-    // Debounce: don't re-run within 5 minutes unless forced
-    const now = Date.now();
-    if (!force && aiLastRun > 0 && now - aiLastRun < 5 * 60 * 1000) return;
-
-    setAiLoading(true);
-    setAiError(null);
-    if (force) { setAiResponse(null); setAiStructured(null); }
-    try {
-      // Build a comprehensive report from ALL data (every note, every domain)
-      // so the AI can analyze correlations and give life-level recommendations.
-      const summary = buildAiContext(exportAllData());
-      const isTauriEnv = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-      if (!isTauriEnv) {
-        setAiResponse('Deep Analysis requires the desktop app. Ollama is not available in the browser.');
-        return;
-      }
-      const { invoke } = await import('@tauri-apps/api/core');
-      const prefs = getPreferences();
-      const response = await invoke<string>('analyze_habits', {
-        summaryJson: summary,
-        model: prefs.aiModel || null,
-        provider: prefs.aiProvider || 'auto',
-        apiKey: prefs.aiApiKey || '',
-      });
-      setAiResponse(response);
-      setAiStructured(parseAiAnalysis(response));
-      setAiLastRun(Date.now());
-    } catch (e) {
-      setAiError(e instanceof Error ? e.message : 'AI analysis failed');
-    } finally {
-      setAiLoading(false);
-    }
-  }, [aiLastRun]);
-
-  // Ask the coach a follow-up question (memory: includes last analysis).
-  const askCoach = useCallback(async (rawQuestion: string) => {
-    const question = rawQuestion.trim();
-    if (!question || chatLoading) return;
-    setChatHistory((h) => [...h, { role: 'user', content: question }]);
-    setChatInput('');
-    setChatLoading(true);
-    try {
-      const summary = buildAiContext(exportAllData());
-      const isTauriEnv = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-      if (!isTauriEnv) {
-        setChatHistory((h) => [...h, { role: 'coach', content: 'Chat requires the desktop app (Ollama).' }]);
-        return;
-      }
-      const { invoke } = await import('@tauri-apps/api/core');
-      const prefs = getPreferences();
-      const answer = await invoke<string>('ask_coach', {
-        question,
-        summaryJson: summary,
-        lastAnalysis: aiResponse ?? '',
-        model: prefs.aiModel || null,
-        provider: prefs.aiProvider || 'auto',
-        apiKey: prefs.aiApiKey || '',
-      });
-      setChatHistory((h) => [...h, { role: 'coach', content: answer }]);
-    } catch (e) {
-      setChatHistory((h) => [...h, {
-        role: 'coach',
-        content: e instanceof Error ? `⚠️ ${e.message}` : '⚠️ Something went wrong while asking the coach.',
-      }]);
-    } finally {
-      setChatLoading(false);
-    }
-  }, [aiResponse, chatLoading]);
-
-  // Auto-run on first mount (after a short delay to let UI render)
-  useEffect(() => {
-    if (aiRanRef.current) return;
-    aiRanRef.current = true;
-    if (aiDebounceRef.current) clearTimeout(aiDebounceRef.current);
-    aiDebounceRef.current = setTimeout(() => runDeepAnalysis(false), 1500);
-    return () => {
-      if (aiDebounceRef.current) clearTimeout(aiDebounceRef.current);
-    };
-  }, [runDeepAnalysis]);
-
-  // Background auto-refresh: keep the AI analysis fresh without any button,
-  // polling every minute. runDeepAnalysis's internal 5-minute debounce throttles
-  // real (potentially slow) model calls, so this never hammers the provider.
-  const deepRunRef = useRef(runDeepAnalysis);
-  deepRunRef.current = runDeepAnalysis;
-  useEffect(() => {
-    const id = setInterval(() => deepRunRef.current(false), 60_000);
-    return () => clearInterval(id);
-  }, []);
-
-  const kindIcon: Record<RecKind, string> = {
-    MISS_PATTERN: '📉',
-    STACK_SUGGESTION: '🔗',
-    RECORD_APPROACH: '🔥',
-    CHAOS_CORRELATION: '🌀',
-    NEGLECTED: '⏰',
-    PRIME_TIME: '⭐',
-    CORRELATION: '🤝',
-    WEEKLY_SUMMARY: '📋',
-    STREAK_MILESTONE: '🎯',
-    MANTRA_MATCH: '🧘',
-    BURNOUT_RISK: '🫀',
-    URGE_TRIGGER: '🎯',
-    EXPERIMENT_RESULT: '🔬',
-    NOTE_THEME: '📝',
-    PERFECT_DAY: '🌟',
-    WEEKLY_LETTER: '✉️',
-    JOURNAL_THEME: '📓',
-    REFLECTION_DUE: '💭',
-    REFLECTION_REVIEW: '🔄',
-    AI_PRIORITY: '🎯',
-    AI_TREND: '📈',
-    AI_RISK: '⚠️',
-  };
-
-  const kindAction: Record<RecKind, (r: Recommendation) => void> = {
-    MISS_PATTERN: () => onView('history'),
-    STACK_SUGGESTION: (rec) => {
-      if (rec.habitIds.length >= 2) onLink(rec.habitIds[0], rec.habitIds[1]);
-    },
-    RECORD_APPROACH: () => onView('stats'),
-    CHAOS_CORRELATION: () => onView('chaos'),
-    NEGLECTED: () => onView('grid'),
-    PRIME_TIME: () => onView('stats'),
-    CORRELATION: (rec) => {
-      if (rec.habitIds.length >= 2) onLink(rec.habitIds[0], rec.habitIds[1]);
-    },
-    WEEKLY_SUMMARY: () => onView('history'),
-    STREAK_MILESTONE: () => onView('stats'),
-    MANTRA_MATCH: () => onView('mantras'),
-    BURNOUT_RISK: () => onView('history'),
-    URGE_TRIGGER: () => onView('urges'),
-    EXPERIMENT_RESULT: () => onView('experiments'),
-    NOTE_THEME: () => onView('history'),
-    PERFECT_DAY: () => onView('stats'),
-    WEEKLY_LETTER: () => onView('history'),
-    JOURNAL_THEME: () => onView('journal'),
-    REFLECTION_DUE: () => onView('journal'),
-    REFLECTION_REVIEW: () => onView('journal'),
-    AI_PRIORITY: () => onView('journal'),
-    AI_TREND: () => onView('journal'),
-    AI_RISK: () => onView('journal'),
-  };
-
-  /** Mini month calendar with planned days highlighted — makes a plan visible. */
-function MiniPlanCalendar({ dates, label, kind }: { dates: string[]; label: string; kind?: 'go' | 'risk' }) {
-  const planned = useMemo(() => new Set(dates), [dates]);
-  const isRisk = kind === 'risk';
-  const todayStr = new Date().toISOString().slice(0, 10);
-  // Grid spans from the first to the last planned date (padded to full weeks),
-  // so the calendar is compact and always centered on the action days.
-  const sorted = [...dates].sort();
-  const start = sorted[0] ?? todayStr;
-  const end = sorted[sorted.length - 1] ?? todayStr;
-  const cells: { iso: string; day: number }[] = [];
-  const startDate = new Date(`${start}T00:00:00Z`);
-  const padStart = (startDate.getUTCDay() + 6) % 7; // Monday-first offset
-  for (let i = 0; i < padStart; i++) cells.push({ iso: '', day: 0 });
-  const endDate = new Date(`${end}T00:00:00Z`);
-  for (const cur = new Date(startDate); cur <= endDate; cur.setUTCDate(cur.getUTCDate() + 1)) {
-    const iso = cur.toISOString().slice(0, 10);
-    cells.push({ iso, day: cur.getUTCDate() });
-    if (cells.length > 62) break; // safety cap
-  }
   return (
-    <div className="mini-cal">
-      <div className="mini-cal-label">{label}</div>
-      <div className="mini-cal-grid">
-        {['L', 'M', 'M', 'J', 'V', 'S', 'D'].map((d, i) => (
-          <span key={`h${i}`} className="mini-cal-head">{d}</span>
-        ))}
-        {cells.map((c, i) =>
-          c.iso === '' ? (
-            <span key={`e${i}`} className="mini-cal-day empty" />
-          ) : (
-            <span
-              key={c.iso}
-              className={[
-                'mini-cal-day',
-                planned.has(c.iso) ? (isRisk ? 'planned risk' : 'planned') : '',
-                c.iso === todayStr ? 'today' : '',
-                c.iso < todayStr ? 'past' : '',
-              ].filter(Boolean).join(' ')}
-              title={planned.has(c.iso) ? (isRisk ? 'Jour de vigilance — contexte à risque' : 'Jour planifié') : ''}
-            >
-              {c.day}
-            </span>
-          ),
-        )}
-      </div>
-      <div className="mini-cal-legend">
-        {isRisk ? (
-          <><span className="mini-cal-dot risk" /> jours de vigilance · {dates.length} marqués</>
-        ) : (
-          <><span className="mini-cal-dot planned" /> jours à cocher · {dates.length} jours planifiés</>
-        )}
-      </div>
-    </div>
-  );
-}
-
-/** 8-week completion heatmap (Mon-first columns), clickable → grid. */
-function EightWeekHeatmap({ checkIns }: { checkIns: CheckIn[] }) {
-  const weeks = useMemo(() => {
-    const byDay = new Map<string, { k: number; n: number }>();
-    for (const ci of checkIns) {
-      const e = byDay.get(ci.date) ?? { k: 0, n: 0 };
-      e.n++;
-      if (ci.completed) e.k++;
-      byDay.set(ci.date, e);
-    }
-    const today = new Date();
-    const end = new Date(today);
-    end.setUTCDate(end.getUTCDate() - ((end.getUTCDay() + 6) % 7) + 6); // Sunday of current week
-    const cols: { iso: string; rate: number | null; future: boolean }[][] = [];
-    for (let w = 7; w >= 0; w--) {
-      const col: { iso: string; rate: number | null; future: boolean }[] = [];
-      for (let d = 0; d < 7; d++) {
-        const dt = new Date(end);
-        dt.setUTCDate(end.getUTCDate() - w * 7 + d - 6);
-        void d;
-        const iso = dt.toISOString().slice(0, 10);
-        const e = byDay.get(iso);
-        col.push({ iso, rate: e && e.n > 0 ? e.k / e.n : null, future: iso > today.toISOString().slice(0, 10) });
-      }
-      cols.push(col);
-    }
-    return cols;
-  }, [checkIns]);
-  return (
-    <div className="heatmap8">
-      <div className="heatmap8-title">🗓️ 8 dernières semaines — intensité de complétion</div>
-      <div className="heatmap8-grid" role="img" aria-label="Heatmap des 8 dernières semaines">
-        {weeks.map((col, i) => (
-          <div key={i} className="heatmap8-col">
-            {col.map((c) => (
-              <span
-                key={c.iso}
-                className={`heatmap8-cell ${c.future ? 'future' : c.rate === null ? 'none' : c.rate >= 0.75 ? 'l4' : c.rate >= 0.5 ? 'l3' : c.rate >= 0.25 ? 'l2' : c.rate > 0 ? 'l1' : 'l0'}`}
-                title={`${c.iso}${c.rate !== null ? ` — ${Math.round(c.rate * 100)}%` : ''}`}
-              />
-            ))}
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-// --- Weekly review: one compiled panel, computed from the last 14 days ---
-  const weeklyReview = useMemo(() => {
-    try {
-      const today = new Date();
-      const t = today.toISOString().slice(0, 10);
-      const monday = new Date(today);
-      monday.setUTCDate(today.getUTCDate() - ((today.getUTCDay() + 6) % 7));
-      const s0 = monday.toISOString().slice(0, 10);
-      const prevStart = new Date(monday);
-      prevStart.setUTCDate(monday.getUTCDate() - 7);
-      const doneByDay = new Map<string, number>();
-      for (const ci of checkIns) {
-        if (!ci.completed) continue;
-        doneByDay.set(ci.date, (doneByDay.get(ci.date) ?? 0) + (ci.count ?? 1));
-      }
-      let cur = 0; let daysCur = 0;
-      for (let i = 0; i < 7; i++) {
-        const d = new Date(monday);
-        d.setUTCDate(monday.getUTCDate() + i);
-        const iso = d.toISOString().slice(0, 10);
-        if (iso > t) break;
-        cur += doneByDay.get(iso) ?? 0;
-        daysCur++;
-      }
-      let prev = 0;
-      for (let i = 0; i < 7; i++) {
-        const d = new Date(prevStart);
-        d.setUTCDate(prevStart.getUTCDate() + i);
-        prev += doneByDay.get(d.toISOString().slice(0, 10)) ?? 0;
-      }
-      // Plan adherence (circled days already past)
-      let plannedPast = 0; let planHit = 0;
-      for (const c of deepInsights) {
-        if (!c.plan) continue;
-        const hid = c.id.split('|')[1];
-        for (const d of c.plan.dates) {
-          if (d > t || !hid) continue;
-          plannedPast++;
-          if (checkIns.some((x) => x.habitId === hid && x.date === d && x.completed)) planHit++;
-        }
-      }
-      const perDay = daysCur > 0 ? (cur / daysCur).toFixed(1) : '0';
-      const deltaTxt = prev > 0 ? ` (${cur >= prev ? '+' : ''}${Math.round(((cur - prev) / prev) * 100)}%)` : '';
-      return (
-        <div className="deep-card weekly-review">
-          <div className="deep-icon">📋</div>
-          <div className="deep-body">
-            <div className="deep-title">Revue — semaine du {s0}</div>
-            <div className="deep-text">
-              {cur} coches en {daysCur} j (~{perDay}/jour){deltaTxt} vs semaine passée ({prev}).
-              {plannedPast > 0 && <> Adhérence au plan : <strong>{planHit}/{plannedPast}</strong> jours cerclés cochés.</>}
-              {' '}Objectif simple : battre ~{perDay}/jour la semaine prochaine.
-            </div>
-            <div className="heatmap8-wrap"><EightWeekHeatmap checkIns={checkIns} /></div>
-          </div>
-        </div>
-      );
-    } catch { return null; }
-  }, [checkIns, deepInsights]);
-
-
-  // --- Deep analysis cards (data hoisted from App so Grid can circle plan days) ---
-  const deepSection = deepInsights.length > 0 && (
-    <div className="deep-section">
-      <h3 className="deep-section-title">🔬 Analyse en profondeur</h3>
-      {todayDirectiveProp && (
-        <div className="today-directive">
-          <span className="td-icon">{todayDirectiveProp.icon}</span>
-          <span className="td-text"><strong>Action du jour :</strong> {todayDirectiveProp.text}</span>
-        </div>
-      )}
-      {weeklyReview}
-      <div className="deep-list">
-        {deepInsights.map((card) => (
-          <div key={card.id} className="deep-card">
-            <div className="deep-icon">{card.icon}</div>
-            <div className="deep-body">
-              <div className="deep-title">{card.title}</div>
-              <div className="deep-text">{card.body}</div>
-              {card.plan && card.plan.dates.length > 0 && (
-                <>
-                  <MiniPlanCalendar dates={card.plan.dates} label={card.plan.label} kind={card.plan.kind} />
-                  <button
-                    className="btn btn-sm btn-ghost plan-ics-btn"
-                    onClick={() => {
-                      const hid = card.id.split('|')[1];
-                      const name = habitById.get(hid)?.name ?? 'habitude';
-                      const prefix = card.plan!.kind === 'risk' ? 'Vigilance' : 'Plan';
-                      downloadPlanIcs(`lifetrack-${prefix.toLowerCase()}-${name}`, `LifeTrack — ${prefix}: ${name}`, card.plan!.label, card.plan!.dates);
-                    }}
-                    title="Importer les jours planifiés dans Google Calendar / Outlook"
-                  >
-                    ⬇ Exporter le plan (.ics)
-                  </button>
-                </>
-              )}
-              <div className="deep-stat">{card.stat}</div>
-            </div>
-            {card.action && (
-              <button
-                className="btn btn-sm btn-primary deep-action"
-                onClick={() => onView(card.action!.view)}
-              >
-                {card.action.label}
-              </button>
-            )}
-          </div>
-        ))}
-      </div>
-      <p className="deep-note">
-        Chaque carte porte son échantillon et sa significativité — si c'est écrit, c'est mesuré sur TES données.
-      </p>
-    </div>
-  );
-
-  // AI Section — collapsible, sits BELOW the local deep analysis. The local
-  // engine is the source of truth; the AI coach is a bonus lens, not the hero.
-  const [aiCollapsed, setAiCollapsed] = useState(true);
-  const aiSection = (
-    <div className={`ai-section ${aiCollapsed ? 'ai-collapsed' : ''}`}>
-      <div className="ai-section-header">
-        <button className="ai-collapse-toggle" onClick={() => setAiCollapsed((v) => !v)} aria-expanded={!aiCollapsed}>
-          {aiCollapsed ? '▸' : '▾'} <span className="ai-section-title">🤖 Coach IA</span>
-        </button>
-        <span className="ai-section-status">
-          {aiLoading ? (
-            <span className="ai-loading">Analyse en cours…</span>
-          ) : aiResponse ? (
-            <span className="ai-fresh">maj {new Date(aiLastRun).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</span>
-          ) : aiError ? (
-            <span className="ai-error-text">{aiError}</span>
-          ) : (
-            <span className="ai-pending">en attente…</span>
-          )}
-        </span>
-        <button
-          className="btn btn-sm btn-ghost"
-          onClick={() => runDeepAnalysis(true)}
-          disabled={aiLoading}
-          title="Refresh AI analysis"
-        >
-          {aiLoading ? '⏳' : '🔄'}
-        </button>
-      </div>
-      {!aiCollapsed && (<>
-      {aiResponse ? (
-        aiStructured ? (
-          <div className="ai-analysis">
-            {aiStructured.summary && (
-              <div className="ai-summary">{aiStructured.summary}</div>
-            )}
-            {aiStructured.next_step && (
-              <div className="ai-block ai-block-next">
-                <div className="ai-block-title">💡 Next step</div>
-                <div className="ai-item">
-                  <div className="ai-item-detail">{aiStructured.next_step}</div>
-                </div>
-              </div>
-            )}
-            {(!aiStructured.summary && !aiStructured.next_step) && (
-              <div className="ai-item-detail">
-                Les priorités, tendances et risques de l'IA sont affichés dans la liste Insights ci-dessous.
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="ai-response-card">
-            <div className="ai-response-body">{aiResponse}</div>
-          </div>
-        )
-      ) : aiLoading ? (
-        <div className="ai-response-card ai-placeholder">
-          <div className="ai-response-body" style={{ color: 'var(--text-muted)' }}>
-            ⏳ Connecting to Ollama... (first load may take 1-3 min while a local model loads)
-          </div>
-        </div>
-      ) : aiError ? (
-        <div className="ai-response-card ai-placeholder">
-          <div className="ai-response-body" style={{ color: 'var(--text-muted)' }}>
-            ❌ {aiError}
-            <br /><br />
-            <strong>Troubleshooting:</strong>
-            <ol style={{textAlign:'left', display:'inline-block', marginTop:8}}>
-              <li>Make sure Ollama is running: <code>ollama serve</code></li>
-              <li>Test it: <code>curl http://localhost:11434/api/tags</code></li>
-              <li>Click the 🔄 button to retry</li>
-            </ol>
-          </div>
-        </div>
-      ) : (
-        <div className="ai-response-card ai-placeholder">
-          <div className="ai-response-body" style={{ color: 'var(--text-muted)', fontStyle: 'italic' }}>
-            AI analysis will appear here automatically. Make sure Ollama is running (<code>ollama serve</code>).
-          </div>
-        </div>
-      )}
-      {/* --- Conversational coach (v0.3.4): follow-up questions with memory --- */}
-      {aiResponse && (
-        <div className="ai-chat">
-          <div className="ai-chat-history">
-            {chatHistory.length === 0 && (
-              <div className="ai-chat-empty">
-                💬 Ask a follow-up about your analysis — e.g. "Why is my energy habit slipping?" or "What should I focus on today?"
-              </div>
-            )}
-            {chatHistory.map((m, i) => (
-              <div key={i} className={`ai-chat-msg ai-chat-${m.role}`}>
-                <span className="ai-chat-who">{m.role === 'user' ? 'You' : 'Coach'}</span>
-                <span className="ai-chat-content">{m.content}</span>
-              </div>
-            ))}
-            {chatLoading && (
-              <div className="ai-chat-msg ai-chat-coach">
-                <span className="ai-chat-who">Coach</span>
-                <span className="ai-chat-content ai-chat-thinking">thinking…</span>
-              </div>
-            )}
-          </div>
-          <form
-            className="ai-chat-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (chatInput.trim()) askCoach(chatInput);
-            }}
-          >
-            <input
-              className="ai-chat-input"
-              value={chatInput}
-              onChange={(e) => setChatInput(e.target.value)}
-              placeholder="Ask your coach a question…"
-              disabled={chatLoading}
-            />
-            <button className="btn btn-sm btn-primary" type="submit" disabled={chatLoading || !chatInput.trim()}>
-              {chatLoading ? '…' : 'Send'}
-            </button>
-          </form>
-        </div>
-      )}
-      </>)}
-    </div>
-  );
-
-  if (recommendations.length === 0 && deepInsights.length === 0) {
-    return (
-      <div className="insights-view">
-        {aiSection}
-        <div className="insights-empty">
-          <span style={{ fontSize: 40, display: 'block', marginBottom: 16 }}>💡</span>
-          <h3>Not enough data yet</h3>
-          <p>
-            Track your habits consistently for a week, and I'll start surfacing
-            personalized insights — no cloud, no AI API, all local.
-          </p>
-          <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
-            <button className="btn btn-primary" onClick={() => onView('grid')}>
-              Go to Grid
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="insights-view">
-      {/* --- Deep analysis FIRST: local, measured, visual --- */}
-      {deepSection}
-
-      {/* --- Local Recommendations --- */}
-      <div className="insights-header">
-        <h2><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{verticalAlign:'middle',marginRight:6}}><path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/></svg>Insights</h2>
-        <span className="insights-subtitle">
-          {visibleRecs.length + aiInsights.length} recommendation{visibleRecs.length + aiInsights.length > 1 ? 's' : ''}{aiInsights.length > 0 ? ` — ${aiInsights.length} IA + ${visibleRecs.length} local` : ' — 100% local'}
-          <span className="insights-generated" title="Recomputed when your data changes">
-            · {new Date(generatedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}
-          </span>
-        </span>
-      </div>
-
-      <div className="insights-list">
-        {aiInsights.length > 0 && (
-          <div className="insights-ai-banner">
-            🤖 Recommandations de l'IA coach
-          </div>
-        )}
-        {aiInsights.map((rec, i) => (
-          <div key={`ai-${i}`} className={`insight-card insight-ai insight-${rec.kind.toLowerCase()}`}>
-            <div className="insight-icon">{kindIcon[rec.kind]}</div>
-            <div className="insight-body">
-              <div className="insight-title">{rec.title}</div>
-              <div className="insight-detail">{rec.detail}</div>
-              <div className="insight-meta">
-                <span className="insight-strength" style={{ '--pct': `${rec.strength}%` } as Record<string, string>}>
-                  Relevance {rec.strength}%
-                </span>
-              </div>
-            </div>
-          </div>
-        ))}
-        {dismissAll ? (
-          <div className="insights-empty">
-            <span style={{ fontSize: 40, display: 'block', marginBottom: 12 }}>✅</span>
-            <h3>Recommandations mises de côté</h3>
-            <p>
-              Tu as écarté toutes les suggestions actuelles — elles ne réapparaîtront pas en boucle.
-              Réaffiche-les à tout moment, ou laisse la rotation quotidienne te présenter d'autres reco.
-            </p>
-            <button className="btn btn-primary" onClick={resetDismissedRecs}>
-              ↺ Réafficher les recommandations
-            </button>
-          </div>
-        ) : visibleRecs.map((rec, i) => {
-          const habitNames = rec.habitIds
-            .map((id) => habitById.get(id)?.name ?? id)
-            .join(' → ');
-          return (
-            <div key={i} className={`insight-card insight-${rec.kind.toLowerCase()}`}>
-              <div className="insight-icon">{kindIcon[rec.kind]}</div>
-              <div className="insight-body">
-                <div className="insight-title">{rec.title}</div>
-                <div className="insight-detail">{rec.detail}</div>
-                <div className="insight-meta">
-                  <span
-                    className="insight-strength"
-                    style={{ '--pct': `${rec.strength}%` } as Record<string, string>}
-                  >
-                    Relevance {rec.strength}%
-                  </span>
-                  <span className="insight-habits">{habitNames}</span>
-                  <button
-                    className="btn btn-sm btn-ghost insight-dismiss"
-                    onClick={() => dismissRec(recKey(rec))}
-                    title="Ne plus me montrer celle-ci"
-                    aria-label="Mettre de côté"
-                  >
-                    ✕ Pas maintenant
-                  </button>
-                </div>
-              </div>
-              {rec.actionLabel && (
-                <button
-                  className="btn btn-sm btn-primary insight-action"
-                  onClick={() => kindAction[rec.kind](rec)}
-                >
-                  {rec.actionLabel}
-                </button>
-              )}
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Correlations live in the dedicated tab — just point to it */}
-      {correlations.filter((c) => c.significant).length > 0 && (
-        <p className="correlations-note" style={{ margin: '0.5rem 0 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-          🔗 {correlations.filter((c) => c.significant).length} corrélation(s) significative(s) — matrice, lag, scatter dans l'onglet{' '}
-          <button className="btn btn-sm btn-ghost" onClick={() => onView('correlations')}>Corrélations →</button>
-        </p>
-      )}
-
-      {/* --- AI Coach LAST (collapsible): bonus lens, not the hero --- */}
-      {aiSection}
-
-      </div>
+    <>
+      <InsightsHubView
+        habits={habits}
+        checkIns={checkIns}
+        moods={snapshot.moods}
+        energies={snapshot.energies}
+        concentrations={snapshot.concentrations}
+        depressions={snapshot.depressions}
+        capacities={snapshot.capacities}
+        capacityRatings={snapshot.capacityRatings}
+        onView={onView}
+      />
+      {habits.length > 0 && <SuccessPredictorsPanel habits={habits} checkIns={checkIns} />}
+      <ResearchHub habits={habits} checkIns={checkIns} />
+      {habits.length > 0 && <AiSuggestions />}
+    </>
   );
 }

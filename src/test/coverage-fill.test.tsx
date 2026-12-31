@@ -33,48 +33,27 @@ describe('App.tsx — Insights empty state (lines 1337-1350)', () => {
     await user.click(screen.getByText('Insights'));
 
     // With no habits, recommendations are empty → empty state renders
-    expect(screen.getByText('Not enough data yet')).toBeInTheDocument();
+    expect(screen.getByText('Pas encore assez de données')).toBeInTheDocument();
   });
 });
 
 // ============================================================================
-// App.tsx — History view
+// App.tsx — History view removed (tab deleted, timeline lives in HistoryView)
 // ============================================================================
-describe('App.tsx — History view', () => {
-  it('switches to History tab and shows empty state', async () => {
-    const user = userEvent.setup();
+describe('App.tsx — History view removed', () => {
+  it('no longer shows a History tab', async () => {
     render(<App />);
-
-    await user.click(screen.getByText('History'));
-    // History should render even with no data
-    expect(screen.getByText('History')).toBeInTheDocument();
-  });
-
-  it('History view shows check-ins after adding data', async () => {
-    const user = userEvent.setup();
-    const habit = addHabit('Test');
-    toggleCheckIn(habit.id, '2026-07-02');
-    toggleCheckIn(habit.id, '2026-07-01');
-
-    render(<App />);
-    await user.click(screen.getByText('History'));
-
-    // History view should show check-in records
-    expect(screen.getByText('History')).toBeInTheDocument();
+    expect(screen.queryByText('History')).toBeNull();
   });
 });
 
 // ============================================================================
-// App.tsx — Stacks view navigation
+// App.tsx — Stacks view removed
 // ============================================================================
-describe('App.tsx — Stacks view', () => {
-  it('switches to Stacks tab and shows empty state when no stacks exist', async () => {
-    const user = userEvent.setup();
+describe('App.tsx — Stacks view removed', () => {
+  it('no longer exposes a Stacks tab', () => {
     render(<App />);
-
-    await user.click(screen.getByText('Stacks'));
-    // Should show the stacks view
-    expect(screen.getByText('Stacks')).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: /stacks/i })).toBeNull();
   });
 });
 
@@ -87,9 +66,9 @@ describe('App.tsx — keyboard shortcuts', () => {
     render(<App />);
 
     // Add a habit first so there's something to save
-    await user.click(screen.getByText('+ New Habit'));
-    await user.type(screen.getByPlaceholderText('Habit name...'), 'Test');
-    await user.click(screen.getByText('Add'));
+    await user.click(screen.getByText('+ Nouvelle habitude'));
+    await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'Test');
+    await user.click(screen.getByText('Ajouter'));
 
     // Ctrl+S should trigger flushSave
     await user.keyboard('{Control>}s{/Control}');
@@ -181,55 +160,54 @@ describe('Heatmap.tsx — future dates', () => {
 });
 
 // ============================================================================
-// App.tsx — View switching via Ctrl+1..6
+// App.tsx — View switching via Ctrl+number (Ctrl order = nav order)
 // ============================================================================
 describe('App.tsx — Ctrl+number tab switching', () => {
-  it('switches to Statistics view via Ctrl+2', async () => {
+  it('switches to Insights view via Ctrl+2', async () => {
     const user = userEvent.setup();
     addHabit('Test');
     render(<App />);
 
     await user.keyboard('{Control>}2{/Control}');
-    // Stats view should show
-    expect(screen.getByText('Statistics')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Insights/ }).className).toContain('active');
   });
 
-  it('switches to History view via Ctrl+3', async () => {
+  it('switches to Chaos view via Ctrl+3', async () => {
     const user = userEvent.setup();
     addHabit('Test');
     render(<App />);
 
     await user.keyboard('{Control>}3{/Control}');
-    expect(screen.getByText('History')).toBeInTheDocument();
-  });
-
-  it('switches to Stacks view via Ctrl+4', async () => {
-    const user = userEvent.setup();
-    addHabit('Test');
-    render(<App />);
-
-    await user.keyboard('{Control>}4{/Control}');
-    expect(screen.getByText('Stacks')).toBeInTheDocument();
-  });
-
-  it('switches to Chaos via Ctrl+9', async () => {
-    const user = userEvent.setup();
-    addHabit('Test');
-    render(<App />);
-
-    await user.keyboard('{Control>}9{/Control}');
     expect(screen.getByText('Chaos Pressure')).toBeInTheDocument();
   });
 
-  it('switches back to Grid via Ctrl+2', async () => {
+  it('switches to Principles view via Ctrl+5', async () => {
     const user = userEvent.setup();
     addHabit('Test');
     render(<App />);
 
-    // Go to another view first (Ctrl+1 = Today)
+    await user.keyboard('{Control>}5{/Control}');
+    expect(screen.getByRole('tab', { name: /Principes/ }).className).toContain('active');
+  });
+
+  it('switches to Correlations view via Ctrl+7', async () => {
+    const user = userEvent.setup();
+    addHabit('Test');
+    render(<App />);
+
+    await user.keyboard('{Control>}7{/Control}');
+    expect(screen.getByRole('tab', { name: /Corr\./ }).className).toContain('active');
+  });
+
+  it('switches back to Grid via Ctrl+1', async () => {
+    const user = userEvent.setup();
+    addHabit('Test');
+    render(<App />);
+
+    // Go to another view first (Ctrl+3 = Chaos)
+    await user.keyboard('{Control>}3{/Control}');
+    // Then back to grid (Ctrl+1)
     await user.keyboard('{Control>}1{/Control}');
-    // Then back to grid (Ctrl+2)
-    await user.keyboard('{Control>}2{/Control}');
     // Grid view should be active — verify the habit appears
     expect(screen.getByText('Test')).toBeInTheDocument();
   });
@@ -249,9 +227,9 @@ describe('App.tsx — Export/Import interactions', () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByText('+ New Habit'));
-    await user.type(screen.getByPlaceholderText('Habit name...'), 'SaveTest');
-    await user.click(screen.getByText('Add'));
+    await user.click(screen.getByText('+ Nouvelle habitude'));
+    await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'SaveTest');
+    await user.click(screen.getByText('Ajouter'));
 
     // The save indicator shows "Not saved yet" or "Saved Xs ago"
     expect(screen.getByText(/Not saved yet|Saved/)).toBeInTheDocument();

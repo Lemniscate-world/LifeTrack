@@ -10,16 +10,21 @@ interface Props {
   habitId: string;
   index: number;
   className?: string;
+  /** Learned order is on: manual drag would corrupt it, so it's locked. */
+  dragDisabled?: boolean;
+  /** Row-level CSS vars (e.g. --habit-color for the checked wash). */
+  style?: CSSProperties;
 }
 
-export function DraggableHabitRow({ habitId, index, children, className }: PropsWithChildren<Props>) {
+export function DraggableHabitRow({ habitId, index, children, className, dragDisabled, style }: PropsWithChildren<Props>) {
   return (
-    <Draggable draggableId={habitId} index={index}>
+    <Draggable draggableId={habitId} index={index} isDragDisabled={dragDisabled === true}>
       {(provided, snapshot) => (
         <tr
           ref={provided.innerRef}
           {...provided.draggableProps}
           style={{
+            ...style,
             ...provided.draggableProps.style,
             // <tr> + transform is flaky in some browsers — force table layout while dragging
             ...(snapshot.isDragging ? { display: 'table', width: '100%', tableLayout: 'fixed' } : null),

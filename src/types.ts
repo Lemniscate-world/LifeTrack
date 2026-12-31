@@ -1,3 +1,47 @@
+/**
+ * An implementation intention: WHEN this cue happens, I do this micro-action.
+ * Example: { cue: "je suis vidé le soir", action: "j'ouvre Work-doux 10 min" }.
+ */
+export interface IfThenPlan {
+  cue: string;
+  action: string;
+}
+/** Hard cap: 3 cue→action plans per habit — beyond that, none fire. */
+export const MAX_IF_THEN = 3;
+/** Max length per cue/action — a plan must fit on one line to fire fast. */
+export const MAX_IF_THEN_TEXT = 80;
+
+/** WOOP / MCII plan (Wang et al. 2021): Wish, Outcome, Obstacle, Plan. */
+export interface WoopPlan {
+  wish: string;
+  outcome: string;
+  obstacle: string;
+  cue: string;
+  action: string;
+}
+export const MAX_WOOP_TEXT = 140;
+
+// A sub-habit ("sous-coche"): a small, concrete facet of a parent habit,
+// e.g. Work → "working while depressed · 10 min". Embedded in the parent
+// (not a top-level habit) so the grid, streaks and stats stay intact.
+// Checking ≥1 sub marks the parent day as PARTIAL ("doux"); checking all
+// subs (or the parent directly) marks it FULL.
+export interface SubHabit {
+  id: string;
+  label: string; // short, concrete: "working while depressed · 10 min"
+  order: number;
+}
+/** Hard cap: sub-coches are micro-facets, not a second habit list. */
+export const MAX_SUB_HABITS = 6;
+/** Hard cap: success predictors are a few key levers, not a second graph. */
+export const MAX_SUCCESS_PREDICTORS = 5;
+/** Hard cap: causes are triggers, not essays — 5 max, one line each. */
+export const MAX_CAUSES = 5;
+/** Max length per cause — a cause must fit on a network node chip. */
+export const MAX_CAUSE_TEXT = 60;
+/** Max label length — a sub-coche must fit on one grid row. */
+export const MAX_SUB_HABIT_LABEL = 60;
+
 export interface Habit {
   id: string;
   name: string;
@@ -7,6 +51,13 @@ export interface Habit {
   archived: boolean;
   order: number;
   category?: string; // optional grouping: 'health', 'work', 'personal', 'learning', 'finance'
+  // Success predictors: ids of habits or sub-habits whose completion on a day
+  // historically raises this habit's completion rate (e.g. GYM + "téléphone au
+  // bureau" predict No PMO success). See predictors.ts. Max 5.
+  successPredictors?: string[];
+  // Sub-habits: 0-6 embedded facets (see SubHabit). Checked per day via
+  // CheckIn.subIds; see toggleSubCheck() in store.ts.
+  subHabits?: SubHabit[];
   // Chaos linkage: if the user misses this habit for `thresholdDays` consecutive days,
   // it contributes `impact` percentage points to each linked chaos dimension.
   // `chaosLinks` is the canonical form (multiple zones allowed); `chaosDimension`
@@ -15,6 +66,10 @@ export interface Habit {
   chaosImpact?: number;        // legacy: 0-100, percent added when triggered
   chaosDimension?: string;     // legacy: dimension id 'physical' | 'financial' | 'social' | 'structural' | 'spiritual' | 'emotional' | 'energy'
   chaosThresholdDays?: number; // consecutive missed days that triggers chaos (e.g. 2 for gym > 2)
+  // Expected sessions per week (1-7, default 7 = daily). A 3×/week habit
+  // must NOT heat chaos after 2 calendar days off — chaos counts MISSED
+  // SESSIONS in a trailing window, not calendar days (cry-wolf guard).
+  chaosPerWeek?: number;
   // Persistent personal records (recalculated from check-ins). Surviving a streak
   // break is the whole point — see computeStreakStats() in stats.ts.
   bestStreak?: number;        // longest completed-days run ever recorded
@@ -35,10 +90,32 @@ export interface Habit {
   // Displayed when checking in, to reinforce motivation.
   // "Start with Why" — Simon Sinek / BJ Fogg "Tiny Habits" motivation anchor.
   why?: string[];             // list of intention strings, max 5
+  // Causes: 0-5 declared root causes ("stress", "ennui du soir", "وحدة"...).
+  // WHY looks forward (motivation), CAUSES look backward (drivers). The
+  // network map shows them per node and the AI coach reads them to tell
+  // trigger-chains apart ("colère → clope" vs "pause → clope").
+  causes?: string[];          // list of cause strings, max MAX_CAUSES
+  // Implementation intentions ("si-alors"): 0-3 cue→action plans.
+  // "Si [situation], alors [micro-action]" — Gollwitzer: linking a critical
+  // cue to a concrete response roughly doubles follow-through vs bare goals.
+  // Surfaced by the low-mood banner so the plan fires exactly when needed.
+  ifThen?: IfThenPlan[];
+  // Contextual cue (Wood & Neal 2007; Gardner 2022): WHERE/WHEN the habit is
+  // anchored (e.g. "après le café", "au bureau"). Habit strength is contextual.
+  contextCue?: string;
+  // WOOP / MCII plan (Wang et al. 2021): contrasted wish/outcome/obstacle +
+  // if-then plan. The cue/action pair feeds the JITAI when available.
+  woop?: WoopPlan;
   // Multi-click: when true (default), click increments count. When false, simple toggle on/off.
   multiClick?: boolean;
   // Monthly focus: YYYY-MM when this habit was set as focus of the month
   focusMonth?: string;
+  // Unit of the monthly goal column ("Objectif" in the grid):
+  //   'executions' (default) — sum of counts over the month (e.g. 20 workouts).
+  //   'days'                 — days with at least one completed check-in.
+  // 'days' + goal 1 = "au moins 1 jour par mois" (ex: no-fap : 1 jour réussi/mois),
+  // which multi-click counts cannot express (3 clicks on one day ≠ 3 days).
+  goalUnit?: 'days' | 'executions';
 }
 
 export interface CheckIn {
@@ -47,6 +124,13 @@ export interface CheckIn {
   completed: boolean;
   notes?: string[]; // optional notes for this check-in (multiple per day)
   count?: number; // number of completions today (1 by default, up to goal)
+  // Sub-habit validation ("doux" mode): ids of the parent habit's subHabits
+  // done that day. `partial` is true when the day was validated through
+  // sub-coches WITHOUT reaching a full check (some — but not all — subs).
+  // Partial days keep `completed=true` so streaks survive bad days, but stay
+  // distinguishable in stats (see countPartialDays() in store.ts).
+  subIds?: string[];
+  partial?: boolean;
   // Projects: optional link to a project/task this check-in contributed to,
   // so a habit click becomes evidence of a real deliverable (v0.6.0).
   projectId?: string;
@@ -54,6 +138,11 @@ export interface CheckIn {
   // When the check-in was actually recorded (ISO timestamp). Enables the
   // hour-of-day analysis (checkTimes.ts): "when do I log my life?".
   checkedAt?: string;
+}
+
+/** True when this check-in is a "doux" (partial, sub-habit) validation. */
+export function isPartialCheckIn(c: Pick<CheckIn, 'completed' | 'partial'>): boolean {
+  return c.completed === true && c.partial === true;
 }
 
 export interface Note {
@@ -65,11 +154,58 @@ export interface Note {
 }
 
 // --- Chaos Tracker ---
+/** Typed chaos event: what KIND of rupture heats a dimension.
+ * 'violation' = principle not held (legacy default); 'rejection' = social
+ * rejection (ghost, critique, exclusion); others = temptation, craving,
+ * conflict, avoidance, overload, rumination, relapse. 'other' = fallback. */
+export type ChaosEventKind =
+  | 'violation'
+  | 'rejection'
+  | 'conflict'
+  | 'temptation'
+  | 'craving'
+  | 'avoidance'
+  | 'overload'
+  | 'rumination'
+  | 'relapse'
+  | 'other';
+
+/** Human labels for the chaos event picker (FR short). */
+export const CHAOS_EVENT_KIND_LABELS: Record<ChaosEventKind, string> = {
+  violation: 'Violation',
+  rejection: 'Rejet',
+  conflict: 'Conflit',
+  temptation: 'Tentation',
+  craving: 'Craving',
+  avoidance: 'Évitement',
+  overload: 'Surcharge',
+  rumination: 'Rumination',
+  relapse: 'Rechute',
+  other: 'Autre',
+};
+
+export const CHAOS_EVENT_KINDS: ChaosEventKind[] = [
+  'violation',
+  'rejection',
+  'conflict',
+  'temptation',
+  'craving',
+  'avoidance',
+  'overload',
+  'rumination',
+  'relapse',
+  'other',
+];
+
 export interface ChaosTrigger {
   id: string;
   label: string;
   weight: number; // percentage points added when active (e.g. 50 = +50%)
-  active: boolean;
+  active: boolean; // day-state: true = tenu (held, no chaos), false = violé (heats chaos). Unchecked every morning.
+  /** Event type for stats/reco. Optional for backward compat (missing = 'violation'). */
+  kind?: ChaosEventKind;
+  /** Shield for the moment of temptation: one implementation intention max. */
+  ifThen?: IfThenPlan;
 }
 
 export interface ChaosDimension {
@@ -78,12 +214,93 @@ export interface ChaosDimension {
   triggers: ChaosTrigger[];
 }
 
+/** Private, non-diagnostic control check-in (inspired by Bőthe et al. 2018
+ * and the ICD-11 CSBD framing of Kraus et al. 2018). Scores are 1-5. */
+export interface PrivateControlCheck {
+  id: string;
+  date: string;
+  control: number;    // 1 = aucune maîtrise … 5 = maîtrise
+  priority: number;   // 1 = jamais prioritaire … 5 = envahit tout
+  conflict: number;   // 1 = aucun conflit … 5 = conflits importants
+  relapse: number;    // 1 = jamais … 5 = très souvent
+  distress: number;   // 1 = serein … 5 = très en détresse
+  functioning: number; // 1 = intact … 5 = très dégradé
+  createdAt: string;
+}
+export const PRIVATE_CONTROL_LABELS: { key: keyof Omit<PrivateControlCheck, 'id' | 'date' | 'createdAt'>; label: string; low: string; high: string }[] = [
+  { key: 'control', label: 'Maîtrise', low: 'Je choisis', high: 'Je subis' },
+  { key: 'priority', label: 'Priorité', low: 'À sa place', high: 'Envahit tout' },
+  { key: 'conflict', label: 'Conflit', low: 'Aucun', high: 'Important' },
+  { key: 'relapse', label: 'Rechutes', low: 'Rare', high: 'Fréquent' },
+  { key: 'distress', label: 'Détresse', low: 'Serein', high: 'Très lourd' },
+  { key: 'functioning', label: 'Fonctionnement', low: 'Intact', high: 'Dégradé' },
+];
+
 export interface ChaosLink {
   dimension: string; // dimension id
   impact: number;    // 0-100, percent added when triggered
   /** Optional user note: WHY this habit destabilises that life dimension.
    * Surfaced in the Chaos dashboard so the reason is never forgotten. */
   cause?: string;
+}
+
+/** One-shot relief action linked to a chaos dimension — neither a habit
+ * (recurring) nor a principle (daily guard). Example: "acheter une veste"
+ * for self-esteem. Pending = reminder in the Chaos card; done = subtracts
+ * `relief` points from the dimension for CHAOS_BOOST_RELIEF_DAYS, then fades. */
+export interface ChaosBoost {
+  id: string;
+  dimensionId: string;
+  label: string;
+  relief: number; // 0-100, points subtracted while active
+  createdAt: string; // ISO timestamp
+  doneAt?: string; // YYYY-MM-DD when completed (absent = pending)
+}
+
+/** How long a completed boost relieves its dimension (flat, then fades). */
+export const CHAOS_BOOST_RELIEF_DAYS = 7;
+
+/** Persistent memory of transient chaos events, so a shock (e.g. "Rejet
+ * amoureux") can be reused later without retyping its label/impact. */
+export interface ChaosEventMemory {
+  id: string;
+  label: string;
+  impact: number; // last used initial impact (1-100)
+  kind?: ChaosEventKind;
+  uses: number;
+  lastUsedAt: string; // ISO timestamp
+  lastDimensionId?: string;
+}
+
+/** A one-off external shock (e.g. "Rejet amoureux") that heats a dimension
+ * then fades exponentially. The half-life is learned from emotional check-ins. */
+export interface ChaosEvent {
+  id: string;
+  dimensionId: string;
+  label: string;
+  impact: number; // initial pressure in percentage points (1-100)
+  date: string; // YYYY-MM-DD occurrence day
+  createdAt: string; // ISO timestamp
+  kind?: ChaosEventKind;
+}
+
+export interface RoutineStep {
+  id: string;
+  label: string;
+  habitId?: string; // optional link to existing habit
+  order: number;
+}
+
+export interface Routine {
+  id: string;
+  triggerId: string; // ChaosTrigger id this routine answers to
+  name: string;
+  steps: RoutineStep[];
+  createdAt: string;
+  /** 'depression-day' = protocole jour dépression (progression + reprise). */
+  kind?: string;
+  /** Persisted progress: done step ids + last update (resume where you left). */
+  progress?: { doneStepIds: string[]; updatedAt: string };
 }
 
 // --- Achievements ---
@@ -186,6 +403,10 @@ export interface Experiment {
   conclusion: string;       // filled at completion
   createdAt: string;
   completedAt?: string;
+  /** Pre-registered success criterion (Lillie et al. 2011): decided before starting. */
+  successCriterion?: string;
+  /** Optional numeric target: minimum completion rate (0-100) over the window. */
+  targetRate?: number;
 }
 
 // --- Urge Surfing ---
@@ -200,6 +421,8 @@ export interface UrgeEntry {
   outcome: 'surfed' | 'gave_in' | 'active';
   note?: string;      // free-form reflection
   trigger?: string;   // what triggered the urge
+  /** Affect label at the moment of the urge (Lieberman et al. 2007). */
+  emotion?: string;
   counterHabits?: string[]; // habit IDs used as counter-measures
 }
 
@@ -211,8 +434,16 @@ export interface CustomUrgeType {
   emoji: string;       // e.g. "🎮", "💊", "🛒"
   color: string;       // hex color for UI
   defaultCounterHabits?: string[]; // habit IDs suggested as counter-measures
+  // SOS kit: 0-5 free-text micro-steps shown in the Grid quick-SOS popover
+  // (e.g. Coffee: "verre d'eau", "respirer 2 min", "attendre 10 min").
+  // Volatile checklist — never creates habits, never touches stats/streaks.
+  sosSteps?: string[];
   createdAt: string;
 }
+/** Hard cap: SOS steps are a micro-ritual, not a second habit list. */
+export const MAX_SOS_STEPS = 5;
+/** Max label length — a SOS step must fit on one checklist row. */
+export const MAX_SOS_STEP_LABEL = 80;
 
 // --- Correlation result (computed, not stored) ---
 export interface CorrelationResult {
@@ -322,10 +553,8 @@ export interface JournalEntry {
   createdAt: string;          // ISO timestamp
   /** Optional id of the thread this entry belongs to (see JournalThread). */
   threadId?: string;
-  /** Optional projects this entry is linked to (Savoir cross-linking). */
+  /** Optional projects this entry is linked to. */
   projectIds?: string[];
-  /** Optional protocols this entry is linked to (Knowledge base). */
-  protocolIds?: string[];
   /** Optional habits this entry references (for AI + interactivity). */
   habitIds?: string[];
   /** True when the response was generated locally (no AI provider available). */
@@ -337,26 +566,10 @@ export interface JournalThread {
   id: string;
   /** The question that opened the thread (the first prompt used). */
   question: string;
-  /** Optional pattern id when the thread came from a pattern-track question. */
-  patternId?: string;
-  /** Optional pattern track step when started from a track question. */
-  step?: number;
   /** Optional emoji/kind marker (e.g. the source prompt emoji). */
   emoji?: string;
   createdAt: string;
   updatedAt: string;
-}
-
-/** Progressive healing state of a single psychoanalysis pattern (persisted). */
-export interface PatternTrack {
-  patternId: string;
-  /** Station of healing, 0..MAX_STEP (see patternProgress.STEPS). */
-  step: number;
-  /** Total number of distinct days re-written about. */
-  seenCount: number;
-  /** Local day (YYYY-MM-DD) it was last written about. */
-  lastSeen: string;
-  createdAt: string;
 }
 
 // --- Reflections (v0.5.2) ---
@@ -367,7 +580,6 @@ export type ReflectionKind =
   | 'stale-win'         // a past victory is fading
   | 'recurring-leak'    // a habit keeps being missed repeatedly
   | 'neglect'           // a habit is quietly ignored
-  | 'pattern-progress'  // a psycho pattern is improving → keep going
   | 'repetition'        // the same temptation keeps repeating
   | 'recovery'          // a stack/dependency dropped and never resumed
   | 'momentum'          // several things moving → find the keystone
@@ -396,17 +608,6 @@ export interface ReflectionEntry extends DetectedReflection {
   timesAsked?: number;
   /** ISO timestamp of the last time this question was surfaced. */
   lastAskedAt?: string;
-}
-
-/** One persisted exchange in the psychoanalysis chat (v0.6.4). */
-export interface PsychoMessage {
-  role: 'user' | 'assistant';
-  content: string;
-  /** Which theoretical frame answered (e.g. 'cognitive', 'jungian'). */
-  frame: string;
-  /** Optional pattern id the exchange is working on. */
-  patternId?: string;
-  createdAt: string;
 }
 
 // --- Challenges (v0.5.0) ---
@@ -482,55 +683,6 @@ export interface Project {
   createdAt: string;
 }
 
-// --- Knowledge base & automated ingestion (v0.6.0) ---
-// The knowledge library: curated behavioral / biohacking / research protocols
-// (Huberman Lab, Modern Wisdom / Chris Williamson, PubMed…). Evidence levels
-// are honest (RULE 81): an anecdote must never be presented as a fact.
-export type EvidenceLevel = 'A' | 'B' | 'C';   // A=causal/peer-reviewed, B=protocol/expert, C=correlational/anecdote
-export type ProtocolDomain =
-  | 'sleep' | 'focus' | 'energy' | 'mood' | 'training'
-  | 'nutrition' | 'stress' | 'social' | 'cognitive';
-
-export interface Protocol {
-  id: string;
-  title: string;
-  source: string;          // "Huberman Lab #42" | "Modern Wisdom #710" | "DOI 10.…"
-  host?: string;           // 'Huberman' | 'Chris Williamson' | 'PubMed' | …
-  claim: string;           // the actionable claim, in one sentence
-  evidenceLevel: EvidenceLevel;
-  mechanism?: string;      // dopamine, circadian, microbiota…
-  domain: ProtocolDomain;
-  protocol: string;        // exact dosage: "3×11 min de froid / semaine"
-  metric?: string;         // what to measure: "énergie matinale 1-10"
-  habitSuggestions?: string[]; // habit names to create
-  keywords: string[];      // used to match the user's notes/habits
-  citation?: string;       // verifiable reference
-  risky?: boolean;         // mark for caution in UI
-}
-
-/** Raw material deposited by the user for automated ingestion. */
-export interface IngestedSource {
-  id: string;
-  title: string;
-  rawText: string;
-  createdAt: string;
-  ingested: boolean;
-}
-
-// --- Automated feeds (v0.6.1) ---
-// Permanent, self-running ingestion: RSS/Atom feeds are fetched periodically,
-// new items are extracted into structured protocols and merged into the local
-// library — no pasting, no manual step, ever.
-export interface FeedConfig {
-  id: string;
-  url: string;
-  title: string;              // display label
-  enabled: boolean;
-  createdAt: string;
-  lastFetchAt?: string;       // ISO timestamp of the last successful fetch
-  lastGuids: string[];        // dedupe: guids already seen (capped)
-}
-
 export interface AppData {
   habits: Habit[];
   checkIns: CheckIn[];
@@ -554,33 +706,75 @@ export interface AppData {
   challenges: Challenge[];
   personas: Persona[];
   levers: Lever[];
-  patternTracks?: PatternTrack[];
   reflections?: ReflectionEntry[];
-  /** v0.6.4: persisted psychoanalysis chat — survives navigation (was volatile). */
-  psychoHistory?: PsychoMessage[];
   dismissedRecs?: string[];      // recommendation keys the user set aside
   projects?: Project[];
-  protocols?: Protocol[];
-  ingestedSources?: IngestedSource[];
-  feeds?: FeedConfig[];
-  /** v0.6.5: imported Obsidian vault notes (free-form markdown) used for
-   * qualitative themes and habit-context insights. */
-  obsidianNotes?: ObsidianNote[];
   /** v0.7.0: dated missions — a goal bound to a window (fixed date or
    * astrological whole-sign transit) and tied to the user's habits. */
   missions?: Mission[];
+  routines?: Routine[];
+  /** One-shot relief actions per chaos dimension (pending reminders + 7-day relief). */
+  chaosBoosts?: ChaosBoost[];
+  /** Transient one-off shocks whose pressure decays over time. */
+  chaosEvents?: ChaosEvent[];
+  /** Reusable memory of transient events (label, impact, uses). */
+  chaosEventMemory?: ChaosEventMemory[];
+  /** Optional private control check-in (PPCS-inspired, non-diagnostic). */
+  privateChecks?: PrivateControlCheck[];
+  // --- Emotional Processing (type of journaling) ---
+  emotionalEvents?: EmotionalEvent[];
+  emotionalChecks?: EmotionalCheck[];
   preferences: UserPreferences;
 }
 
-/** One imported Obsidian note — raw markdown, kept as-is (free-form). */
-export interface ObsidianNote {
+export const EMOTIONS_LIST = [
+  'Colère', 'Tristesse', 'Peur', 'Honte', 'Humiliation', 'Culpabilité', 'Anxiété',
+  'Dégoût', 'Jalousie', 'Solitude', 'Impuissance', 'Déception', 'Frustration',
+  'Nostalgie', 'Rancœur', 'Méfiance', 'Vide',
+] as const;
+export type EmotionLabel = typeof EMOTIONS_LIST[number];
+
+export interface EmotionalEvent {
   id: string;
-  /** File name in the vault, e.g. "2026-08-14.md". */
-  fileName: string;
-  /** Raw markdown content. */
-  content: string;
-  /** ISO timestamp of the import. */
-  importedAt: string;
+  title: string;
+  situation: string;
+  emotions: EmotionLabel[];
+  createdAt: string;
+  notes?: string;
+  archived?: boolean;
+  /** Closure ritual ("qu'est-ce que ça m'a appris ?") written when archiving.
+   * Meaning-making at closure predicts faster resolution (Pennebaker). */
+  closureNote?: string;
+}
+
+export interface EmotionalCheck {
+  id: string;
+  eventId: string;
+  date: string;
+  intensity: number;
+  note?: string;
+  /** Per-emotion intensities (emotion label → 1-10). Absent on old checks. */
+  intensities?: Record<string, number>;
+  /** Emotions the daily note is about (per-emotion tagging). Undefined = global note. */
+  noteEmotions?: string[];
+  /** ISO timestamp of the check (for hour-of-day patterns). Auto-set on new checks. */
+  createdAt?: string;
+}
+
+/** Clean a free-form emotion-tag list: trim, drop empties, dedupe, cap 6. */
+export function cleanEmotionTags(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const t of raw) {
+    if (typeof t !== 'string') continue;
+    const v = t.trim();
+    if (!v || v.length > 40 || seen.has(v)) continue;
+    seen.add(v);
+    out.push(v);
+    if (out.length >= 6) break;
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 export type MissionWindowKind = 'fixed' | 'transit';
@@ -635,22 +829,16 @@ export interface UserPreferences {
   theme: string; // CSS class or '' (default)
   // v0.4.0: AI provider selection. `auto` = cloud when an API key is set and
   // reachable, local Ollama otherwise.
-  aiProvider?: 'auto' | 'openrouter' | 'ollama';
+  aiProvider?: 'auto' | 'opencode' | 'openrouter' | 'deepseek' | 'ollama';
   aiModel?: string; // e.g. 'openai/gpt-4o-mini' on OpenRouter, '' = default
   aiApiKey?: string; // cloud API key (stored locally, never sent to any server except the chosen provider)
   // v0.5.2: daily "remember the past" system reminder.
   memoryReminderEnabled?: boolean;
   memoryReminderTime?: string; // "HH:MM"
   lastMemoryReminderDate?: string; // YYYY-MM-DD when it was last shown
-  // v0.6.0: knowledge pipeline preferences.
-  knowledgeAutoSuggest?: boolean;  // auto-surface protocols matched to your data
-  stickyMax?: number;              // max protocols pushed at once (anti-overwhelm, default 3)
-  ingestAiEnabled?: boolean;       // allow the local AI to structure ingested sources
-  knowledgeAutoAdopt?: boolean;    // auto-adopt suggested protocols (create their habits) — default true
-  // v0.6.1: permanent automated ingestion.
-  autoIngestEnabled?: boolean;     // default true — feeds refresh by themselves
-  autoIngestIntervalHours?: number; // default 6
-  autostartEnabled?: boolean;      // launch LifeTrack at Windows logon
+  // Emotional check-in nudge: remind at 21:00 when an active event lacks today's check.
+  emotionalCheckReminder?: boolean; // default true
+  lastEmotionalReminderDate?: string; // YYYY-MM-DD when it was last shown
   // v0.6.2: zero-touch mission engine.
   missionAutoEnabled?: boolean;    // default true — auto-create missions on weak-domain transits
   // v0.7.0: audio feedback
@@ -671,4 +859,41 @@ export interface UserPreferences {
   compactThreshold?: number;
   // v0.7.x: compact density level — 0 = standard compact, 1 = dense, 2 = ultra.
   compactLevel?: 0 | 1 | 2;
+  // One-time repair flag: emotional data backfilled from file backups after
+  // the v0.6.2 sanitize-drop incident. Set once, never cleared automatically.
+  emotionalBackfillDone?: boolean;
+  // Seeded wellbeing defaults (one-shot boot seeds, never re-seeded so user
+  // deletions are respected).
+  outingGuardSeeded?: boolean; // "Sortie sociale impromptue" principle on Structural
+  depressionProtocolSeeded?: boolean; // "Protocole jour dépression" routine
+  // One-shot migration flag for the two historical seeded principles
+  // (startup "No LLM…" + energy "Pas de café après 14h"). Once stamped, a
+  // deleted seed never comes back.
+  principleSeedsSeeded?: boolean;
+  // Principles day-state: last YYYY-MM-DD the active flags were reset.
+  lastPrincipleResetDay?: string;
+  // Default chaos dimensions hidden by the user (they stay restorable).
+  hiddenChaosDimensionIds?: string[];
+  // Principles reminders (Windows toasts): morning shield recap + evening
+  // repair nudge. Undefined = on. Times reuse the mantra notification times.
+  principleMorningReminder?: boolean; // default true
+  principleEveningReminder?: boolean; // default true
+  lastPrincipleMorningDate?: string; // YYYY-MM-DD when shown
+  lastPrincipleEveningDate?: string; // YYYY-MM-DD when shown
+  // Ghost auto-archive: habits dead 45d+ and older than 60d are archived
+  // automatically (restorable in 1 click). Default true.
+  autoArchiveGhosts?: boolean;
+  lastAutoArchiveDay?: string; // YYYY-MM-DD of last pass
+  wellbeingNewSeen?: boolean; // discovery card dismissed (set when the user acknowledges the seeded features)
+  // Grid learned order: undefined = auto (on with 12+ active habits),
+  // true/false = explicit user choice (persisted, survives reinstall).
+  gridAutoOrder?: boolean;
+  // Minimal grid: hides banners (except storage + ménage) and cell
+  // adornments (notes dots, counts, plan circles, risk halos).
+  // Undefined = auto with 12+ active habits; explicit choice wins.
+  gridMinimal?: boolean;
+  // Urge SOS kits for built-in urge types (custom types store sosSteps
+  // directly on CustomUrgeType). Key = urge type id, value = 0-5 labels.
+  // Volatile checklist — never creates habits, never touches stats.
+  urgeSosSteps?: Record<string, string[]>;
 }

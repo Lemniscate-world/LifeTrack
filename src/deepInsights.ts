@@ -7,7 +7,7 @@
 // quotes the user's own data (notes words, weekday rates) so nothing feels
 // generic. Pure module — fully unit-testable.
 
-import type { Habit, CheckIn, Protocol } from './types';
+import type { Habit, CheckIn } from './types';
 import { moodRank } from './correlations';
 
 export interface DeepInsight {
@@ -16,7 +16,7 @@ export interface DeepInsight {
   title: string;
   body: string;
   stat: string;
-  action?: { label: string; view: 'grid' | 'stats' | 'correlations' | 'history' | 'journal' | 'knowledge' | 'stacks' };
+  action?: { label: string; view: 'grid' | 'correlations' | 'history' | 'journal' };
   /** Concrete schedule: days to check, rendered as a mini calendar. */
   plan?: {
     label: string;
@@ -389,7 +389,7 @@ function detectDoseResponse(days: Map<string, DayRow>): DeepInsight[] {
     title: 'Effet dose : plus tu coches, mieux tu te sens',
     body: `Humeur moyenne selon le nombre d'habitudes faites dans la journée — ${parts.join(' · ')}. La relation est monotone : chaque coche compte, mais le passage de 0 à 1 est le plus rentable.`,
     stat: `${doses.flat().filter((_) => true).length} jours notés · monotone · seuil Δ≥0.3`,
-    action: { label: 'Voir stats', view: 'stats' },
+    action: { label: 'Ouvrir la grille', view: 'grid' },
   }];
 }
 
@@ -785,7 +785,7 @@ function detectFirstCheckEffect(checkIns: CheckIn[], days: Map<string, DayRow>):
     title: 'Ton premier coche tire toute la journée',
     body: `Les jours où tu coches quelque chose avant 10h, tu complètes ${Math.round(mean(early) * 100)}% de tes habitudes ; après 12h, seulement ${Math.round(mean(late) * 100)}%. L'effet premier coche est réel dans TES données — ancre une micro-habitude au réveil (2 min max) et le reste suit.`,
     stat: `n=${early.length}j vs ${late.length}j · Δ${Math.round(diff * 100)}pts · ${fmtP(p)}`,
-    action: { label: 'Voir stats', view: 'stats' },
+    action: { label: 'Ouvrir la grille', view: 'grid' },
   }];
 }
 
@@ -927,73 +927,6 @@ function detectWeeklyLoad(days: Map<string, DayRow>, today: Date): DeepInsight[]
     body: `Tes 3 meilleures semaines d'humeur ont un point commun : ${lo}–${hi} coches. En dessous, tu tournes à vide ; au-dessus de ${hi}, l'humeur ne monte plus. Utilise ${hi} comme plafond sain plutôt que comme plancher.${cur ? ` Cette semaine : ${cur.dones}.` : ''}`,
     stat: `${valid.length} semaines · zone ${lo}-${hi}`,
   }];
-}
-
-// ---------- 12. knowledge bridge: protocol → weakest habit ----------
-
-/**
- * Connects the Savoir (knowledge base) to the rest of the app: finds the
- * habit with the worst completion rate and matches an evidence-graded
- * protocol whose domain/keywords fit it, so Insights can say "here is WHAT
- * to do, from the science base" instead of only "here is what's wrong".
- */
-function detectKnowledgeBridge(
-  habits: Habit[],
-  days: Map<string, DayRow>,
-  today: Date,
-  protocols: Protocol[],
-): DeepInsight[] {
-  if (protocols.length === 0) return [];
-  const todayStr = today.toISOString().slice(0, 10);
-  // Rank active habits by 30-day completion rate, weakest first.
-  const scored = habits
-    .filter((h) => !h.archived)
-    .map((h) => {
-      let k = 0; let n = 0;
-      for (let i = 1; i <= 30; i++) {
-        const d = shiftDate(todayStr, -i);
-        const r = days.get(d);
-        if (!r || !r.tracked.has(h.id)) continue;
-        n++;
-        if (r.done.has(h.id)) k++;
-      }
-      return { h, rate: n >= 5 ? k / n : -1 }; // -1 = not enough data
-    })
-    .filter((s) => s.rate >= 0)
-    .sort((a, b) => a.rate - b.rate);
-  const weak = scored.slice(0, 3); // the three strugglers
-  if (weak.length === 0) return [];
-
-  const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  const out: DeepInsight[] = [];
-  const usedProtocols = new Set<string>();
-  for (const { h, rate } of weak) {
-    const hn = norm(h.name);
-    let best: Protocol | null = null;
-    let bestScore = 0;
-    for (const p of protocols) {
-      if (usedProtocols.has(p.id)) continue;
-      if (p.risky) continue;
-      let score = 0;
-      for (const kw of p.keywords ?? []) {
-        const nk = norm(kw);
-        if (nk.length >= 3 && (hn.includes(nk) || nk.includes(hn))) score += 3;
-      }
-      if ((p.habitSuggestions ?? []).some((s) => norm(s).includes(hn) || hn.includes(norm(s)))) score += 2;
-      if (score > bestScore) { bestScore = score; best = p; }
-    }
-    if (!best || bestScore === 0) continue;
-    usedProtocols.add(best.id);
-    out.push({
-      id: `know|${h.id}|${best.id}`,
-      icon: '📚',
-      title: `Le savoir pour "${h.name}" (${Math.round(rate * 100)}% de réussite)`,
-      body: `"${h.name}" est dans ton bas du classement. La base de connaissances contient un protocole gradué qui colle : « ${best.title} » — ${best.claim} Dosage concret : ${best.protocol}.${best.metric ? ` À mesurer : ${best.metric}.` : ''} Source : ${best.source}${best.evidenceLevel ? ` · niveau ${best.evidenceLevel}` : ''}.`,
-      stat: `${bestScore >= 5 ? 'match fort' : 'match partiel'} · ${norm(best.domain)} · ${rate >= 0 ? `${Math.round(rate * 100)}%` : 'n faible'}`,
-      action: { label: 'Ouvrir le Savoir', view: 'knowledge' },
-    });
-  }
-  return out.slice(0, 2);
 }
 
 // ---------- .ics export: the plan goes into any calendar ----------
@@ -1149,7 +1082,7 @@ function detectRegimeFlips(habits: Habit[], days: Map<string, DayRow>): DeepInsi
     title: `Régime changé : « ${f.a.name} » n'entraîne plus « ${f.b.name} »`,
     body: `Avant (6 semaines), faire « ${f.a.name} » s'accompagnait de « ${f.b.name} » ×${f.before.toFixed(1)} plus souvent que la normale. Sur les 2 dernières semaines : ×${f.after.toFixed(1)} — l'effet a disparu. Cause probable : la routine s'est mechanicalisée ou ton contexte a changé. Re-ancre-les explicitement (stack) ou accepte que le lien soit terminé.`,
     stat: `lift ×${f.before.toFixed(1)}→×${f.after.toFixed(1)} · fenêtres 45j vs 14j`,
-    action: { label: 'Voir stacks', view: 'stacks' as const },
+    action: { label: 'Ouvrir la grille', view: 'grid' as const },
   }];
 }
 
@@ -1216,7 +1149,315 @@ function detectArchiveCandidates(habits: Habit[], days: Map<string, DayRow>, tod
   return out.slice(0, 1);
 }
 
+// ---------- 17. automaticity (Lally et al. 2009): 66 days to automatic ----------
+// A habit becomes automatic after a median of 66 daily repetitions
+// (range 18–254). Crossing that line in YOUR data means the behaviour now
+// runs on cue, not willpower — protect the cue, and relapses cost less
+// dread. Cards fire on current runs (alive now) and proven best runs.
+
+function habitDoneRuns(habitId: string, days: Map<string, DayRow>): { current: number; best: number } {
+  const dates = [...days.keys()].sort();
+  let best = 0;
+  let run = 0;
+  let prev: string | null = null;
+  for (const d of dates) {
+    const done = days.get(d)!.done.has(habitId);
+    if (done && (prev === null || shiftDate(prev, 1) === d)) run++;
+    else if (done) run = 1;
+    else run = 0;
+    if (run > best) best = run;
+    prev = d;
+  }
+  // current = run ending on the latest date (or the day before if today
+  // isn't done yet — the run is still alive).
+  let current = 0;
+  for (let i = dates.length - 1; i >= 0; i--) {
+    if (days.get(dates[i])!.done.has(habitId)) current++;
+    else if (i === dates.length - 1) continue;
+    else break;
+  }
+  return { current, best };
+}
+
+function detectAutomaticity(habits: Habit[], days: Map<string, DayRow>): DeepInsight[] {
+  const scored: { card: DeepInsight; rank: number }[] = [];
+  for (const h of habits.filter((x) => !x.archived)) {
+    if (classifyHabitKind(h) === 'avoid') continue; // abstinence has its own card
+    const { current, best } = habitDoneRuns(h.id, days);
+    if (current >= 66) {
+      scored.push({
+        rank: current + 1000,
+        card: {
+          id: `auto|${h.id}`,
+          icon: '⚙️',
+          title: `« ${h.name} » est automatique (${current}j)`,
+          body: `Tu as enchaîné ${current} jours d’affilée — au-delà de la médiane d’automaticité (~66 répétitions quotidiennes avant qu’un geste tourne sur déclencheur, pas sur volonté). Le travail n’est plus de « tenir », mais de protéger le déclencheur (lieu, heure, stack). Source : Lally et al., European Journal of Social Psychology, 2009.`,
+          stat: `série ${current}j · seuil 66j · Lally 2009`,
+        },
+      });
+    } else if (best >= 66) {
+      scored.push({
+        rank: best,
+        card: {
+          id: `auto|${h.id}`,
+          icon: '⚙️',
+          title: `« ${h.name} » a déjà été automatique`,
+          body: `Record à ${best} jours : ce geste a déjà franchi le seuil d’automaticité (~66j, Lally et al. 2009). Tu ne repars pas de zéro — tu rallumes un circuit existant. Reprends le même déclencheur qu’à l’époque.`,
+          stat: `record ${best}j · seuil 66j · Lally 2009`,
+          action: { label: 'Voir la grille', view: 'grid' },
+        },
+      });
+    } else if (current >= 18) {
+      scored.push({
+        rank: current,
+        card: {
+          id: `auto|${h.id}`,
+          icon: '🧱',
+          title: `« ${h.name} » en chantier d’automaticité (${current}j)`,
+          body: `Série de ${current} jours : tu es entré dans la fenêtre 18–254 jours où un geste devient automatique (médiane ~66j, Lally et al. 2009). C’est LA zone où chaque jour compte double — rate, et le compteur psychologique repart ; tiens, et le geste se câblera. Version mini autorisée, zéro non.`,
+          stat: `série ${current}j · fenêtre 18–66j · Lally 2009`,
+          action: { label: 'Voir la grille', view: 'grid' },
+        },
+      });
+    }
+  }
+  return scored.sort((a, b) => b.rank - a.rank).slice(0, 2).map((s) => s.card);
+}
+
+// ---------- 18. fresh-start effect (Dai, Milkman et al. 2014) ----------
+// Temporal landmarks (Mondays, 1st of the month) reopen motivation: people
+// restart aspirational behaviour more after landmarks. Measured here as the
+// share of YOUR restarts (done day after a 3+ day gap) landing on a Monday
+// or a 1st — vs ~17% expected by chance.
+
+function detectFreshStart(habits: Habit[], checkIns: CheckIn[]): DeepInsight[] {
+  const doneByHabit = new Map<string, Set<string>>();
+  for (const ci of checkIns) {
+    if (!ci.completed) continue;
+    let s = doneByHabit.get(ci.habitId);
+    if (!s) { s = new Set(); doneByHabit.set(ci.habitId, s); }
+    s.add(ci.date);
+  }
+  let restarts = 0;
+  let fresh = 0;
+  for (const h of habits.filter((x) => !x.archived)) {
+    const done = doneByHabit.get(h.id);
+    if (!done || done.size < 8) continue;
+    const sorted = [...done].sort();
+    for (let i = 0; i < sorted.length; i++) {
+      const d = sorted[i];
+      // gap before d: no done in the 3 previous days, but history exists earlier
+      let gap = 0;
+      for (let g = 1; g <= 3; g++) {
+        if (!done.has(shiftDate(d, -g))) gap++;
+      }
+      if (gap < 3) continue;
+      const hasEarlier = sorted.some((x) => x < shiftDate(d, -3));
+      if (!hasEarlier) continue;
+      restarts++;
+      const dt = new Date(`${d}T00:00:00Z`);
+      if (dt.getUTCDay() === 1 || dt.getUTCDate() === 1) fresh++;
+    }
+  }
+  if (restarts < 5 || fresh / restarts < 0.45) return [];
+  const pct = Math.round((fresh / restarts) * 100);
+  return [{
+    id: 'fresh',
+    icon: '🌅',
+    title: `Tu repars les lundis et les 1ers (${pct}%)`,
+    body: `${fresh} de tes ${restarts} reprises suivent un lundi ou un 1er du mois, contre ~17% par hasard : c’est l’effet fresh-start (Dai, Milkman et al., Management Science, 2014) — les repères temporels rouvrent la motivation. Exploite-le au lieu de le subir : calibre TES retours sur ces jours-là plutôt qu’au hasard.`,
+    stat: `${fresh}/${restarts} reprises sur repère · ~17% attendus · Dai 2014`,
+  }];
+}
+
+// ---------- 19. abstinence mastery: clean runs ----------
+// For avoid-habits (No PMO, sugar, alcohol…), the streak IS the product.
+// Longest clean run + current run, framed as a record to extend by +1 —
+// the unit of progress is the day, never the month.
+
+function detectAbstinenceMastery(habits: Habit[], days: Map<string, DayRow>): DeepInsight[] {
+  const scored: { card: DeepInsight; best: number }[] = [];
+  for (const h of habits.filter((x) => !x.archived)) {
+    if (classifyHabitKind(h) !== 'avoid') continue;
+    const { current, best } = habitDoneRuns(h.id, days);
+    if (best < 7) continue;
+    scored.push({
+      best,
+      card: {
+        id: `clean|${h.id}`,
+        icon: '🛡️',
+        title: current >= 3
+          ? `« ${h.name} » : ${current}j clean, record ${best}j`
+          : `« ${h.name} » : record ${best}j clean`,
+        body: current >= 3
+          ? `Tu tiens ${current} jours clean, record personnel à ${best}j. La règle qui marche en prévention de rechute (Marlatt) : ne vise pas le mois, vise +1 jour — chaque jour allonge le record ou le rapproche. Tes jours à risque connus restent sous vigilance.`
+          : `Record à ${best} jours clean sur « ${h.name} » : la preuve que le circuit tient. Un lapse n’est pas une rechute (effet de violation d’abstinence) — reprends dès le prochain lever et le compteur repart.`,
+        stat: `en cours ${current}j · record ${best}j · Marlatt`,
+        action: { label: 'Voir la grille', view: 'grid' },
+      },
+    });
+  }
+  return scored.sort((a, b) => b.best - a.best).slice(0, 2).map((s) => s.card);
+}
+
+// ---------- 20. implementation intentions leverage (Gollwitzer 1999) ----------
+// Linking a cue to a response ("si-alors") roughly doubles follow-through
+// vs bare goals. Measured with YOUR plans: completion rate of habits WITH
+// si-alors plans vs habits WITHOUT, last 60 tracked days, z-tested.
+
+function detectIfThenLeverage(habits: Habit[], days: Map<string, DayRow>, today: Date): DeepInsight[] {
+  const todayStr = today.toISOString().slice(0, 10);
+  const withK = { k: 0, n: 0 };
+  const withoutK = { k: 0, n: 0 };
+  let withHabits = 0;
+  let withoutHabits = 0;
+  for (const h of habits.filter((x) => !x.archived)) {
+    let k = 0;
+    let n = 0;
+    for (let i = 1; i <= 60; i++) {
+      const d = shiftDate(todayStr, -i);
+      const r = days.get(d);
+      if (!r || !r.tracked.has(h.id)) continue;
+      n++;
+      if (r.done.has(h.id)) k++;
+    }
+    if (n < 10) continue;
+    if ((h.ifThen?.length ?? 0) > 0) { withK.k += k; withK.n += n; withHabits++; }
+    else { withoutK.k += k; withoutK.n += n; withoutHabits++; }
+  }
+  if (withHabits === 0 || withoutHabits === 0) return [];
+  const p = twoPropP(withK.k, withK.n, withoutK.k, withoutK.n);
+  const diff = withK.k / withK.n - withoutK.k / withoutK.n;
+  if (p === null || p >= 0.05 || diff < 0.1) return [];
+  return [{
+    id: 'ifthen-lev',
+    icon: '🧭',
+    title: `Tes plans si-alors ajoutent +${Math.round(diff * 100)}pts`,
+    body: `Habitudes AVEC plan si-alors : ${Math.round((withK.k / withK.n) * 100)}% (${withK.k}/${withK.n}, ${withHabits} habitudes) vs ${Math.round((withoutK.k / withoutK.n) * 100)}% sans (${withoutK.k}/${withoutK.n}) sur 60 jours · ${fmtP(p)}. C’est l’effet implementation intentions (Gollwitzer 1999) mesuré chez toi : équipe chaque habitude nue d’un plan « SI obstacle, ALORS version 2 minutes ».`,
+    stat: `+${Math.round(diff * 100)}pts · ${fmtP(p)} · 60j · Gollwitzer 1999`,
+    action: { label: 'Voir la grille', view: 'grid' },
+  }];
+}
+
 // ---------- entry ----------
+
+// ---------- what-the-hell effect (Polivy & Herman): after ONE missed day,
+// the probability of missing the NEXT day jumps — the collapse is the
+// second day, not the first. Measured on disjoint pair groups:
+// P(miss t+1 | miss t) vs P(miss t+1 | done t), all habits pooled.
+function detectWhatTheHell(habits: Habit[], checkIns: CheckIn[], today: Date): DeepInsight[] {
+  const active = habits.filter((h) => !h.archived);
+  if (active.length === 0) return [];
+  const doneByHabit = new Map<string, Set<string>>();
+  for (const ci of checkIns) {
+    if (!ci.completed) continue;
+    let s = doneByHabit.get(ci.habitId);
+    if (!s) { s = new Set(); doneByHabit.set(ci.habitId, s); }
+    s.add(ci.date);
+  }
+  const todayStr = today.toISOString().slice(0, 10);
+  // Yesterday is the last fully observed day; pairs (t, t+1) with t+1 <= yesterday.
+  let nMiss = 0;
+  let sMiss = 0;
+  let nDone = 0;
+  let sDone = 0;
+  for (const h of active) {
+    const done = doneByHabit.get(h.id) ?? new Set<string>();
+    if (done.size === 0) continue;
+    // No penalty before the tool existed: start at habit creation or first done day.
+    let start = [...done].sort()[0]!;
+    if (h.createdAt && typeof h.createdAt === 'string') {
+      const c = h.createdAt.slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(c) && c < start) start = c;
+    }
+    // Walk the last 120 days ending yesterday.
+    const end = shiftDate(todayStr, -1);
+    let t = shiftDate(todayStr, -120);
+    if (t < start) t = start;
+    while (t < end) {
+      const tNext = shiftDate(t, 1);
+      const missT = !done.has(t);
+      const missNext = !done.has(tNext);
+      if (missT) { nMiss++; if (missNext) sMiss++; }
+      else { nDone++; if (missNext) sDone++; }
+      t = tNext;
+    }
+  }
+  if (nMiss < 10 || nDone < 10 || sDone === 0) return [];
+  const pMiss = sMiss / nMiss;
+  const pDone = sDone / nDone;
+  if (pDone <= 0) return [];
+  const ratio = pMiss / pDone;
+  if (ratio < 1.5) return [];
+  const p = twoPropP(sMiss, nMiss, sDone, nDone);
+  if (p === null || p >= 0.05) return [];
+  return [{
+    id: 'what-the-hell',
+    icon: '🕳️',
+    title: 'Le danger, c\u2019est le 2e jour manqué — pas le 1er',
+    body: `Après un jour manqué, tu en manques un 2e dans ${Math.round(pMiss * 100)}% des cas, contre ${Math.round(pDone * 100)}% après un jour coché (×${(Math.round(ratio * 10) / 10).toString().replace('.', ',')}). C'est l'effet "what-the-hell" (Polivy & Herman) : le 1er raté autorise l'abandon. Parades qui marchent : un plan si-alors prêt ("si je rate, alors version douce demain"), une validation douce 🌗 au lieu du zéro, et l'auto-compassion au lieu du jugement.`,
+    stat: `P(miss|miss)=${Math.round(pMiss * 100)}% vs P(miss|done)=${Math.round(pDone * 100)}% · n=${nMiss + nDone} paires · ${fmtP(p)}`,
+    action: { label: 'Voir la grille', view: 'grid' },
+  }];
+}
+
+// ---------- goal-gradient (Hull 1932, Kivetz et al. 2006): effort
+// accelerates near the goal. Compares completion rate, 2nd vs 1st half of
+// the last 28 fully observed days. Approximation: active-habit count held
+// constant over the window (habits created mid-window slightly skew it).
+function detectGoalGradient(habits: Habit[], checkIns: CheckIn[], today: Date): DeepInsight[] {
+  const active = habits.filter((h) => !h.archived);
+  const H = active.length;
+  if (H < 3) return [];
+  const activeIds = new Set(active.map((h) => h.id));
+  const todayStr = today.toISOString().slice(0, 10);
+  // Last 28 fully observed days ending yesterday.
+  const end = shiftDate(todayStr, -1);
+  const start = shiftDate(end, -27);
+  let s1 = 0;
+  let s2 = 0;
+  for (const ci of checkIns) {
+    if (!ci.completed || !activeIds.has(ci.habitId)) continue;
+    if (ci.date < start || ci.date > end) continue;
+    if (ci.date <= shiftDate(start, 13)) s1++;
+    else s2++;
+  }
+  const n1 = 14 * H;
+  const n2 = 14 * H;
+  if (n1 < 30 || s1 === 0) return [];
+  const ratio = (s2 / n2) / (s1 / n1);
+  if (ratio < 1.15) return [];
+  const p = twoPropP(s2, n2, s1, n1);
+  if (p === null || p >= 0.05) return [];
+  const pct = Math.round((ratio - 1) * 100);
+  return [{
+    id: 'goal-gradient',
+    icon: '🏁',
+    title: `Tu sprintes en fin de période (+${pct}%) — exploite-le`,
+    body: `Sur 28 jours, ton taux de complétion grimpe de ${pct}% en 2e moitié (goal-gradient : l'effort accélère près du but — Hull, Kivetz). Au lieu de le subir, pilote-le : place UNE habitude dure dans les 7 derniers jours du mois, quand ton moteur est naturellement chaud.`,
+    stat: `2e moitié ${Math.round((s2 / n2) * 100)}% vs 1re ${Math.round((s1 / n1) * 100)}% · ${fmtP(p)}`,
+    action: { label: 'Ouvrir la grille', view: 'grid' },
+  }];
+}
+
+/**
+ * "À retenir aujourd'hui" — the 3 most ACTIONABLE deep cards first.
+ * Priority: plan due TODAY > live risk (streak about to break, collapse
+ * pattern) > dated plans > informational. The wall of 11 cards is why the
+ * Insights tab felt like noise: nobody reads 11 analyses, everybody reads 3.
+ */
+export function topTakeaways(cards: DeepInsight[], todayKey: string, max = 3): DeepInsight[] {
+  const score = (c: DeepInsight): number => {
+    if (c.plan?.dates.includes(todayKey)) return 100;
+    if (c.id.startsWith('streakrisk')) return 90;
+    if (c.id === 'what-the-hell') return 85;
+    if (c.id.startsWith('cannibal') || c.id === 'restart') return 70;
+    if (c.id === 'goal-gradient') return 60;
+    if (c.plan) return 50;
+    return 10;
+  };
+  return [...cards].sort((a, b) => score(b) - score(a)).slice(0, max);
+}
 
 export function generateDeepInsights(
   habits: Habit[],
@@ -1224,7 +1465,6 @@ export function generateDeepInsights(
   moods: Record<string, string> = {},
   energies: Record<string, number> = {},
   today: Date = new Date(),
-  protocols: Protocol[] = [],
 ): DeepInsight[] {
   try {
     const days = buildDayTable(checkIns, moods, energies);
@@ -1232,14 +1472,19 @@ export function generateDeepInsights(
       ...detectStreakRisk(habits, days, today),
       ...detectFirstCheckEffect(checkIns, days),
       ...detectChains(habits, days),
+      ...detectAutomaticity(habits, days),
+      ...detectFreshStart(habits, checkIns),
       ...detectGoalCalibration(habits, checkIns, days, today),
       ...detectVigilancePlans(habits, checkIns, days, today),
+      ...detectAbstinenceMastery(habits, days),
+      ...detectWhatTheHell(habits, checkIns, today),
+      ...detectGoalGradient(habits, checkIns, today),
       ...detectCannibalization(habits, days),
       ...detectWeekendDrift(habits, days, today),
       ...detectPairSynergy(habits, days),
+      ...detectIfThenLeverage(habits, days, today),
       ...detectWeeklyLoad(days, today),
       ...detectOwnWords(checkIns, today),
-      ...detectKnowledgeBridge(habits, days, today, protocols),
       ...detectPrimeWindows(habits, checkIns),
       ...detectRegimeFlips(habits, days),
       ...detectHabitRoi(habits, days),
@@ -1247,7 +1492,7 @@ export function generateDeepInsights(
       ...detectDoseResponse(days),
       ...detectRestartPattern(habits, checkIns, days, today),
     ];
-    return out.slice(0, 11);
+    return out.slice(0, 14);
   } catch {
     return [];
   }

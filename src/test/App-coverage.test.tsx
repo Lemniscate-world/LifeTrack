@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { resetStore, addHabit, toggleCheckIn } from '../store';
+import { resetStore, addHabit } from '../store';
 import App from '../App';
 
 beforeEach(() => {
@@ -14,49 +14,47 @@ beforeEach(() => {
 });
 
 describe('Insights with seeded data', () => {
-  it('shows NEGLECTED recommendation for habit with no check-ins', async () => {
+  it('shows the real insights page for a habit with no check-ins', async () => {
     const user = userEvent.setup();
     // Seed habit BEFORE rendering App so initial state includes it
     addHabit('Journal');
     render(<App />);
 
-    await user.click(screen.getByText('Insights'));
-
-    // Should show NEGLECTED: "Journal" has no check-ins yet (appears in title + detail)
+    await user.click(screen.getByRole('tab', { name: /Insights/ }));
+    // Not the empty state: one habit exists, even without check-ins.
+    expect(screen.queryByText('Pas encore assez de données')).toBeNull();
+    expect(document.querySelector('.ins-hero')).not.toBeNull();
+    expect(screen.getByText('Aucun signal net pour l’instant.')).toBeInTheDocument();
+    // Habit appears both in today's card and in the Habits section.
     const journalTexts = screen.getAllByText(/Journal/);
     expect(journalTexts.length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText(/no check-ins yet/)).toBeInTheDocument();
-    // Action button
-    expect(screen.getByText('Track now')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Ouvrir la grille' })).toBeInTheDocument();
   });
 
-  it('NEGLECTED action button works', async () => {
+  it('Ouvrir la grille action button navigates to grid', async () => {
     const user = userEvent.setup();
     addHabit('Read');
     render(<App />);
 
-    await user.click(screen.getByText('Insights'));
-    // Click the action button for the NEGLECTED recommendation
-    await user.click(screen.getByText('Track now'));
-    // Should navigate to grid (InsightsView's NEGLECTED action: onView('grid'))
+    await user.click(screen.getByRole('tab', { name: /Insights/ }));
+    await user.click(screen.getByRole('button', { name: 'Ouvrir la grille' }));
     const gridBtn = screen.getByRole('tab', { name: 'Grid' });
     expect(gridBtn.className).toContain('active');
   });
 
-  it('shows recommendation with kindIcon', async () => {
+  it('renders the habit card with its 30-day dot strip', async () => {
     const user = userEvent.setup();
     addHabit('Yoga');
     render(<App />);
-    await user.click(screen.getByText('Insights'));
+    await user.click(screen.getByRole('tab', { name: /Insights/ }));
 
-    // Recommendation card renders with title
     const yogaTexts = screen.getAllByText(/Yoga/);
     expect(yogaTexts.length).toBeGreaterThanOrEqual(2);
-    // The insight-icon span exists
-    const iconSpans = document.querySelectorAll('.insight-icon');
-    expect(iconSpans.length).toBeGreaterThanOrEqual(1);
-    // Verify icon is non-empty
-    expect(iconSpans[0].textContent?.length).toBeGreaterThan(0);
+    expect(document.querySelectorAll('.ins-habit-card')).toHaveLength(1);
+    expect(document.querySelectorAll('.ins-habit-card .ins-dot-strip .ins-dot')).toHaveLength(30);
+    // Old generic blocks are gone.
+    expect(screen.queryByText(/Coach IA/)).toBeNull();
+    expect(screen.queryByText(/Pertinence/)).toBeNull();
   });
 });
 
@@ -65,7 +63,7 @@ describe('Insights empty state interaction', () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(screen.getByText('Insights'));
-    const goToGrid = screen.getByText('Go to Grid');
+    const goToGrid = screen.getByText('Aller à la grille');
     await user.click(goToGrid);
     expect(screen.getByText('Grid').className).toContain('active');
   });
@@ -88,19 +86,19 @@ describe('Grid interactions', () => {
   it('renders grid headers with day numbers', async () => {
     const user = userEvent.setup();
     render(<App />);
-    await user.click(screen.getByText('+ New Habit'));
-    await user.type(screen.getByPlaceholderText('Habit name...'), 'Test');
-    await user.click(screen.getByText('Add'));
+    await user.click(screen.getByText('+ Nouvelle habitude'));
+    await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'Test');
+    await user.click(screen.getByText('Ajouter'));
     expect(screen.getByText('1')).toBeInTheDocument();
   });
 
   it('shows goal column header', async () => {
     const user = userEvent.setup();
     render(<App />);
-    await user.click(screen.getByText('+ New Habit'));
-    await user.type(screen.getByPlaceholderText('Habit name...'), 'Test');
-    await user.click(screen.getByText('Add'));
-    expect(screen.getByText('Goal')).toBeInTheDocument();
+    await user.click(screen.getByText('+ Nouvelle habitude'));
+    await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'Test');
+    await user.click(screen.getByText('Ajouter'));
+    expect(screen.getByText('Objectif')).toBeInTheDocument();
   });
 });
 
@@ -123,44 +121,19 @@ describe('Chaos tab', () => {
   });
 });
 
-describe('Stats view table', () => {
-  it('renders stats table headers', async () => {
-    const user = userEvent.setup();
+describe('Removed views', () => {
+  it('no longer exposes Statistics, Skills or Urges Book', () => {
     render(<App />);
-    await user.click(screen.getByText('+ New Habit'));
-    await user.type(screen.getByPlaceholderText('Habit name...'), 'Test');
-    await user.click(screen.getByText('Add'));
-    await user.click(screen.getByText('Statistics'));
-    expect(screen.getByText('Habit')).toBeInTheDocument();
-  });
-
-  it('shows stats with seeded check-in data', async () => {
-    const user = userEvent.setup();
-    // Seed a habit with check-ins before rendering
-    const h = addHabit('Run');
-    const today = new Date().toISOString().slice(0, 10);
-    toggleCheckIn(h.id, today);
-    render(<App />);
-    await user.click(screen.getByText('Statistics'));
-    // Stats table should show the habit row (name appears in header nav + table)
-    const runTexts = screen.getAllByText('Run');
-    expect(runTexts.length).toBeGreaterThanOrEqual(2);
-    // Stats section title
-    expect(screen.getByText('Activity (last 365 days)')).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: /statistics/i })).toBeNull();
+    expect(screen.queryByRole('tab', { name: /skills/i })).toBeNull();
+    expect(screen.queryByRole('tab', { name: /urges/i })).toBeNull();
   });
 });
 
-describe('History view', () => {
-  it('shows history with check-in data', async () => {
-    const user = userEvent.setup();
-    const h = addHabit('Swim');
-    const today = new Date().toISOString().slice(0, 10);
-    toggleCheckIn(h.id, today);
+describe('History view removed', () => {
+  it('no longer shows a History tab', async () => {
     render(<App />);
-    await user.click(screen.getByText('History'));
-    // History should render the habit name (appears in grid nav + history view)
-    const swimTexts = screen.getAllByText(/Swim/);
-    expect(swimTexts.length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText('History')).toBeNull();
   });
 });
 
@@ -190,7 +163,7 @@ describe('Intentions (why) editor', () => {
       const input = document.querySelector('.intentions-editor input') as HTMLInputElement;
       if (input) {
         await user.type(input, 'To relax');
-        await user.click(screen.getByText('Add'));
+        await user.click(screen.getByText('Ajouter'));
         await user.click(screen.getByText('Save'));
       }
     }
@@ -202,7 +175,7 @@ describe('Goal editing', () => {
     addHabit('Yoga');
     render(<App />);
     // Goal column should show goal value or default
-    expect(screen.getByText('Goal')).toBeInTheDocument();
+    expect(screen.getByText('Objectif')).toBeInTheDocument();
   });
 });
 
@@ -212,9 +185,9 @@ describe('Multiple habits in grid', () => {
     render(<App />);
     
     for (const name of ['A', 'B', 'C']) {
-      await user.click(screen.getByText('+ New Habit'));
-      await user.type(screen.getByPlaceholderText('Habit name...'), name);
-      await user.click(screen.getByText('Add'));
+      await user.click(screen.getByText('+ Nouvelle habitude'));
+      await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), name);
+      await user.click(screen.getByText('Ajouter'));
     }
 
     expect(screen.getByText('A')).toBeInTheDocument();
@@ -227,11 +200,11 @@ describe('All views accessible after adding habits', () => {
   it('can visit all tabs after seeding data', async () => {
     const user = userEvent.setup();
     render(<App />);
-    await user.click(screen.getByText('+ New Habit'));
-    await user.type(screen.getByPlaceholderText('Habit name...'), 'Test');
-    await user.click(screen.getByText('Add'));
+    await user.click(screen.getByText('+ Nouvelle habitude'));
+    await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), 'Test');
+    await user.click(screen.getByText('Ajouter'));
 
-    const tabs = ['Grid', 'Statistics', 'History', 'Stacks', 'Chaos', 'Insights'];
+    const tabs = ['Grid', 'Chaos', 'Insights'];
     for (const t of tabs) {
       // click the tab button (use role=tab)
       const btns = screen.getAllByRole('tab', { name: new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) });

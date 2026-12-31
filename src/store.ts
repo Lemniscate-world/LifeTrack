@@ -1,4 +1,7 @@
-import type { AppData, Habit, CheckIn, Note, ChaosDimension, ChaosTrigger, ChaosLink, Mantra, MantraSettings, Skill, SkillLink, Capacity, CapacityRating, Experiment, UrgeEntry, CustomUrgeType, UserPreferences, AchievementCategory, JournalEntry, JournalThread, JournalPersonality, Challenge, Persona, Lever, PatternTrack, ReflectionEntry, ReflectionKind, Project, Protocol, IngestedSource, Task, FeedConfig, PsychoMessage, ObsidianNote, Mission, MissionWindow } from './types';
+import type { AppData, Habit, CheckIn, Note, ChaosDimension, ChaosTrigger, ChaosEventKind, ChaosBoost, ChaosEvent, ChaosEventMemory, ChaosLink, Mantra, MantraSettings, Skill, SkillLink, Capacity, CapacityRating, Experiment, UrgeEntry, CustomUrgeType, UserPreferences, AchievementCategory, JournalEntry, JournalThread, JournalPersonality, Challenge, Persona, Lever, ReflectionEntry, ReflectionKind, Project, Task, Mission, MissionWindow, Routine, EmotionalEvent, EmotionalCheck, SubHabit, IfThenPlan, WoopPlan, PrivateControlCheck } from './types';
+import { CHAOS_EVENT_KINDS, CHAOS_BOOST_RELIEF_DAYS, MAX_WOOP_TEXT } from './types';
+import { computeChaosDecay, computeChaosEventStatus, type ChaosEventStatus } from './chaosEvents';
+import { MAX_SUB_HABITS, MAX_SUB_HABIT_LABEL, MAX_IF_THEN, MAX_IF_THEN_TEXT, isPartialCheckIn, cleanEmotionTags } from './types';
 import { computeStreakStats } from './stats';
 import { computeChallengeProgress } from './challenges';
 import {
@@ -11,10 +14,6 @@ import {
 } from './stacks';
 import { createDefaultMantras, DEFAULT_MANTRA_SETTINGS } from './mantras';
 import { bindUrgeStore } from './urgeSurfing';
-import { SEED_PROTOCOLS, isJunkyHabitName } from './protocols';
-import { mergeProtocols } from './ingest';
-import { DEFAULT_FEEDS } from './autoIngest';
-import type { FeedCycleOutcome } from './autoIngest';
 
 export function createDefaultSkills(): Skill[] {
   return [
@@ -177,6 +176,84 @@ function isValidLever(x: unknown): x is Lever {
   return true;
 }
 
+// --- Shared cleaners (sanitize + import agree on one implementation) ---
+// Repair sub-habit lists in place semantics: trim labels, drop dup ids and
+// empties, cap length. Returns undefined when nothing usable remains.
+// A corrupt sub must never delete the habit it serves.
+function cleanSubHabitList(raw: unknown): SubHabit[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const clean: SubHabit[] = [];
+  for (const s of raw as unknown[]) {
+    if (!s || typeof s !== 'object') continue;
+    const o = s as Record<string, unknown>;
+    if (typeof o.id !== 'string' || o.id.length === 0 || seen.has(o.id)) continue;
+    if (typeof o.label !== 'string') continue;
+    const label = o.label.trim().slice(0, MAX_SUB_HABIT_LABEL);
+    if (!label) continue;
+    seen.add(o.id);
+    clean.push({ id: o.id, label, order: typeof o.order === 'number' && Number.isFinite(o.order) ? o.order : clean.length });
+    if (clean.length >= MAX_SUB_HABITS) break;
+  }
+  clean.sort((a, b) => a.order - b.order);
+  return clean.length > 0 ? clean : undefined;
+}
+
+// Repair implementation-intention lists: trim cue/action, drop empties and
+// dupes, cap. Same "never delete the habit" contract as sub-habits.
+function cleanIfThenList(raw: unknown): IfThenPlan[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const clean: IfThenPlan[] = [];
+  for (const p of raw as unknown[]) {
+    if (!p || typeof p !== 'object') continue;
+    const o = p as Record<string, unknown>;
+    if (typeof o.cue !== 'string' || typeof o.action !== 'string') continue;
+    const cue = o.cue.trim().slice(0, MAX_IF_THEN_TEXT);
+    const action = o.action.trim().slice(0, MAX_IF_THEN_TEXT);
+    if (!cue || !action) continue;
+    const key = `${cue.toLocaleLowerCase()}→${action.toLocaleLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    clean.push({ cue, action });
+    if (clean.length >= MAX_IF_THEN) break;
+  }
+  return clean.length > 0 ? clean : undefined;
+}
+
+function cleanContextCue(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const v = raw.trim().replace(/\s+/g, ' ').slice(0, 100);
+  return v || undefined;
+}
+
+function cleanWoop(raw: unknown): WoopPlan | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  const pick = (k: string): string => (typeof o[k] === 'string' ? (o[k] as string).trim().slice(0, MAX_WOOP_TEXT) : '');
+  const wish = pick('wish');
+  const outcome = pick('outcome');
+  const obstacle = pick('obstacle');
+  const cue = pick('cue');
+  const action = pick('action');
+  if (!wish || !outcome || !obstacle || !cue || !action) return undefined;
+  return { wish, outcome, obstacle, cue, action };
+}
+
+// Normalize a sub-state triple (subIds + total subs + completed) into a
+// consistent { subIds?, partial? }. Used by sanitize and the import merge so
+// a "doux" day round-trips byte-identically through backups and reinstalls.
+function normalizeSubState(
+  subIds: unknown,
+  totalSubs: number,
+  completed: boolean,
+): { subIds?: string[]; partial?: boolean } {
+  const ids = Array.isArray(subIds) ? (subIds as unknown[]).filter((id): id is string => typeof id === 'string') : [];
+  if (!completed || ids.length === 0 || totalSubs === 0) return {};
+  if (ids.length >= totalSubs) return { subIds: ids };
+  return { subIds: ids, partial: true };
+}
+
 // --- Sanitize: filter out malformed entries from parsed data ---
 function sanitizeData(raw: unknown): AppData {
   const empty: AppData = {
@@ -201,15 +278,16 @@ function sanitizeData(raw: unknown): AppData {
     challenges: [],
     personas: [],
     levers: [],
-    patternTracks: [],
     reflections: [],
-    psychoHistory: [],
     projects: [],
-    protocols: [],
-    ingestedSources: [],
-    feeds: [],
-    obsidianNotes: [],
     missions: [],
+    routines: [],
+    chaosBoosts: [],
+    chaosEvents: [],
+    chaosEventMemory: [],
+    privateChecks: [],
+    emotionalEvents: [],
+    emotionalChecks: [],
     preferences: { darkMode: false, theme: '' },
   };
   if (!raw || typeof raw !== 'object') return empty;
@@ -236,21 +314,77 @@ function sanitizeData(raw: unknown): AppData {
     }
     if (h.chaosImpact !== undefined && (typeof h.chaosImpact !== 'number' || !Number.isFinite(h.chaosImpact))) return false;
     if (h.chaosThresholdDays !== undefined && (typeof h.chaosThresholdDays !== 'number' || h.chaosThresholdDays < 1 || !Number.isFinite(h.chaosThresholdDays))) return false;
+    // Frequency: repair (clamp 1-7), never drop the habit over it.
+    if (h.chaosPerWeek !== undefined) {
+      if (typeof h.chaosPerWeek !== 'number' || !Number.isFinite(h.chaosPerWeek)) delete h.chaosPerWeek;
+      else h.chaosPerWeek = Math.min(7, Math.max(1, Math.round(h.chaosPerWeek)));
+    }
+    // Monthly goal unit: repair (drop invalid values), never drop the habit over it.
+    if (h.goalUnit !== undefined && h.goalUnit !== 'days' && h.goalUnit !== 'executions') {
+      delete h.goalUnit;
+    }
     // Validate why/intentions: if present, must be an array of strings, max 5
     if (h.why !== undefined) {
       if (!Array.isArray(h.why)) return false;
       if (h.why.length > 5) return false;
       if (h.why.some((s: unknown) => typeof s !== 'string')) return false;
     }
+    // Repair implementation intentions and sub-habits in place via the shared
+    // cleaners — a corrupt plan or sub must never delete the habit it serves.
+    if (h.ifThen !== undefined) {
+      if (!Array.isArray(h.ifThen)) return false;
+      const clean = cleanIfThenList(h.ifThen);
+      if (clean) h.ifThen = clean;
+      else delete h.ifThen;
+    }
+    if (h.contextCue !== undefined) {
+      const clean = cleanContextCue(h.contextCue);
+      if (clean) h.contextCue = clean;
+      else delete h.contextCue;
+    }
+    if (h.woop !== undefined) {
+      const clean = cleanWoop(h.woop);
+      if (clean) h.woop = clean;
+      else delete h.woop;
+    }
+    if (h.subHabits !== undefined) {
+      if (!Array.isArray(h.subHabits)) return false;
+      const clean = cleanSubHabitList(h.subHabits);
+      if (clean) h.subHabits = clean;
+      else delete h.subHabits;
+    }
+    if (h.intent !== undefined && h.intent !== 'do' && h.intent !== 'avoid') return false;
+    if (h.successPredictors !== undefined) {
+      if (!Array.isArray(h.successPredictors)) {
+        delete h.successPredictors;
+      } else {
+        const cleaned = Array.from(new Set(
+          (h.successPredictors as unknown[])
+            .filter((id): id is string => typeof id === 'string')
+            .map((id) => id.trim())
+            .filter((id) => id.length > 0 && id !== h.id),
+        )).slice(0, 5);
+        if (cleaned.length > 0) h.successPredictors = cleaned;
+        else delete h.successPredictors;
+      }
+    }
     return true;
   }
   function isValidCheckIn(x: unknown): x is CheckIn {
     if (!x || typeof x !== 'object') return false;
     const c = x as Record<string, unknown>;
-    return typeof c.habitId === 'string'
-      && typeof c.date === 'string'
-      && isValidDateKey(c.date)
-      && typeof c.completed === 'boolean';
+    if (typeof c.habitId !== 'string'
+      || typeof c.date !== 'string'
+      || !isValidDateKey(c.date)
+      || typeof c.completed !== 'boolean') return false;
+    // Validate sub-habit fields: subIds must be string ids, partial boolean.
+    // Unknown sub ids are filtered later (habit must be known first).
+    if (c.subIds !== undefined) {
+      if (!Array.isArray(c.subIds)) return false;
+      if ((c.subIds as unknown[]).some((s: unknown) => typeof s !== 'string')) return false;
+    }
+    if (c.partial !== undefined && typeof c.partial !== 'boolean') return false;
+    return true;
   }
   function isValidNote(x: unknown): x is Note {
     return !!(x && typeof x === 'object' && 'id' in (x as object) && 'content' in (x as object));
@@ -327,6 +461,11 @@ function sanitizeData(raw: unknown): AppData {
     ? obj.capacityRatings.filter(isValidCapacityRating)
     : [];
   const validRatings = storedRatings.filter((r) => validCapacityIds.has(r.capacityId));
+  const sanitizedChaosEvents = sanitizeChaosEvents((obj as Record<string, unknown>).chaosEvents);
+  const chaosEventMemory = sanitizeChaosEventMemory(
+    (obj as Record<string, unknown>).chaosEventMemory,
+    sanitizedChaosEvents,
+  );
 
   // Habits first so personas can drop references to habits that no longer exist.
   const habits = Array.isArray(obj.habits) ? obj.habits.filter(isValidHabit) : [];
@@ -344,9 +483,29 @@ function sanitizeData(raw: unknown): AppData {
     validPersonas.push({ ...p, habitIds });
   }
 
+  // Sub-habit cross-repair: drop subIds pointing at unknown habits or at
+  // sub-habits that no longer exist, then recompute `partial` so it can
+  // never contradict the actual sub state (partial ⟺ completed AND some —
+  // but not all — known subs done; a direct full check has no subIds).
+  const subIdsByHabit = new Map(habits.map((h) => [h.id, new Set((h.subHabits ?? []).map((s) => s.id))]));
+  const validCheckIns: CheckIn[] = [];
+  if (Array.isArray(obj.checkIns)) {
+    for (const raw of obj.checkIns.filter(isValidCheckIn)) {
+      const known = subIdsByHabit.get(raw.habitId) ?? new Set<string>();
+      const filtered = (raw.subIds ?? []).filter((id) => known.has(id));
+      // Drop orphan subIds first, then normalize via the shared helper so a
+      // "doux" day round-trips byte-identically through every restore path.
+      const kept = filtered.length === (raw.subIds ?? []).length ? raw.subIds : filtered;
+      const norm = normalizeSubState(kept, known.size, raw.completed);
+      raw.subIds = norm.subIds;
+      raw.partial = norm.partial;
+      validCheckIns.push(raw);
+    }
+  }
+
   return {
     habits,
-    checkIns: Array.isArray(obj.checkIns) ? obj.checkIns.filter(isValidCheckIn) : [],
+    checkIns: validCheckIns,
     notes: Array.isArray(obj.notes) ? obj.notes.filter(isValidNote) : [],
     // Merge stored chaos dimensions with the current defaults so that new
     // dimensions (e.g. 'emotional') appear in data saved by older versions,
@@ -373,18 +532,297 @@ function sanitizeData(raw: unknown): AppData {
     challenges: Array.isArray(obj.challenges) ? obj.challenges.filter(isValidChallenge) as Challenge[] : [],
     personas: validPersonas,
     levers: Array.isArray(obj.levers) ? obj.levers.filter(isValidLever) as Lever[] : [],
-    patternTracks: Array.isArray(obj.patternTracks) ? obj.patternTracks.filter((e: unknown) => e && typeof e === 'object' && 'patternId' in (e as object)) as PatternTrack[] : [],
     reflections: Array.isArray(obj.reflections) ? obj.reflections.filter((r: unknown) => r && typeof r === 'object' && 'kind' in (r as object) && 'question' in (r as object) && 'dedupeKey' in (r as object)) as ReflectionEntry[] : [],
-    psychoHistory: Array.isArray(obj.psychoHistory) ? obj.psychoHistory.filter((m: unknown) => m && typeof m === 'object' && 'content' in (m as object) && 'role' in (m as object)) as PsychoMessage[] : [],
     dismissedRecs: Array.isArray(obj.dismissedRecs) ? obj.dismissedRecs.filter((x: unknown): x is string => typeof x === 'string') : [],
     projects: sanitizeProjects(obj.projects),
-    protocols: sanitizeProtocols(obj.protocols),
-    ingestedSources: Array.isArray(obj.ingestedSources) ? obj.ingestedSources.filter((s: unknown) => s && typeof s === 'object' && 'id' in (s as object) && 'rawText' in (s as object)) as IngestedSource[] : [],
-    feeds: sanitizeFeeds(obj.feeds),
-    obsidianNotes: sanitizeObsidianNotes(obj.obsidianNotes),
     missions: sanitizeMissions(obj.missions),
+    routines: sanitizeRoutines(obj.routines),
+    chaosBoosts: sanitizeChaosBoosts(obj.chaosBoosts),
+    chaosEvents: sanitizedChaosEvents,
+    chaosEventMemory,
+    privateChecks: sanitizePrivateChecks((obj as Record<string, unknown>).privateChecks),
+    emotionalEvents: sanitizeEmotionalEvents(obj.emotionalEvents),
+    emotionalChecks: sanitizeEmotionalChecks(obj.emotionalChecks),
     preferences: sanitizePreferences(obj.preferences),
   };
+}
+
+/** Sanitize transient chaos events — keep well-formed one-offs, drop the rest. */
+function sanitizeChaosEvents(raw: unknown): ChaosEvent[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ChaosEvent[] = [];
+  const seen = new Set<string>();
+  for (const x of raw) {
+    if (!x || typeof x !== 'object') continue;
+    const e = x as Record<string, unknown>;
+    if (typeof e.id !== 'string' || !e.id || seen.has(e.id)) continue;
+    if (typeof e.dimensionId !== 'string' || !e.dimensionId) continue;
+    if (typeof e.label !== 'string' || !e.label.trim()) continue;
+    if (typeof e.impact !== 'number' || !Number.isFinite(e.impact)) continue;
+    if (typeof e.date !== 'string' || !isValidDateKey(e.date)) continue;
+    const impact = Math.max(1, Math.min(100, Math.round(e.impact)));
+    const kind = typeof e.kind === 'string' && (CHAOS_EVENT_KINDS as string[]).includes(e.kind)
+      ? (e.kind as ChaosEventKind)
+      : undefined;
+    seen.add(e.id);
+    out.push({
+      id: e.id,
+      dimensionId: e.dimensionId,
+      label: e.label.trim().slice(0, 120),
+      impact,
+      date: e.date,
+      createdAt: typeof e.createdAt === 'string' && e.createdAt ? e.createdAt : new Date().toISOString(),
+      ...(kind ? { kind } : {}),
+    });
+  }
+  return out;
+}
+
+/** Sanitize optional private control check-ins (scores clamped 1-5). */
+function sanitizePrivateChecks(raw: unknown): PrivateControlCheck[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PrivateControlCheck[] = [];
+  const seen = new Set<string>();
+  for (const x of raw) {
+    if (!x || typeof x !== 'object') continue;
+    const c = x as Record<string, unknown>;
+    if (typeof c.id !== 'string' || !c.id || seen.has(c.id)) continue;
+    if (typeof c.date !== 'string' || !isValidDateKey(c.date)) continue;
+    const keys = ['control', 'priority', 'conflict', 'relapse', 'distress', 'functioning'] as const;
+    const ok = keys.every((k) => typeof c[k] === 'number' && Number.isFinite(c[k]));
+    if (!ok) continue;
+    const clamp = (v: unknown) => Math.max(1, Math.min(5, Math.round(v as number)));
+    seen.add(c.id);
+    out.push({
+      id: c.id,
+      date: c.date,
+      control: clamp(c.control),
+      priority: clamp(c.priority),
+      conflict: clamp(c.conflict),
+      relapse: clamp(c.relapse),
+      distress: clamp(c.distress),
+      functioning: clamp(c.functioning),
+      createdAt: typeof c.createdAt === 'string' && c.createdAt ? c.createdAt : new Date().toISOString(),
+    });
+  }
+  return out;
+}
+
+/** Sanitize event memory + backfill from existing chaos events so old data
+ * (created before memory existed) becomes reusable immediately. */
+function sanitizeChaosEventMemory(raw: unknown, events: ChaosEvent[]): ChaosEventMemory[] {
+  const out: ChaosEventMemory[] = [];
+  const byKey = new Map<string, ChaosEventMemory>();
+  const norm = (s: string) => s.trim().toLocaleLowerCase();
+  if (Array.isArray(raw)) {
+    for (const x of raw) {
+      if (!x || typeof x !== 'object') continue;
+      const m = x as Record<string, unknown>;
+      if (typeof m.id !== 'string' || !m.id) continue;
+      if (typeof m.label !== 'string' || !m.label.trim()) continue;
+      if (typeof m.impact !== 'number' || !Number.isFinite(m.impact)) continue;
+      const key = norm(m.label);
+      if (byKey.has(key)) continue;
+      const impact = Math.max(1, Math.min(100, Math.round(m.impact)));
+      const uses = typeof m.uses === 'number' && Number.isFinite(m.uses) ? Math.max(1, Math.round(m.uses)) : 1;
+      const kind = typeof m.kind === 'string' && (CHAOS_EVENT_KINDS as string[]).includes(m.kind)
+        ? (m.kind as ChaosEventKind) : undefined;
+      const entry: ChaosEventMemory = {
+        id: m.id,
+        label: m.label.trim().slice(0, 120),
+        impact,
+        uses,
+        lastUsedAt: typeof m.lastUsedAt === 'string' && m.lastUsedAt ? m.lastUsedAt : new Date().toISOString(),
+        ...(typeof m.lastDimensionId === 'string' && m.lastDimensionId ? { lastDimensionId: m.lastDimensionId } : {}),
+        ...(kind ? { kind } : {}),
+      };
+      out.push(entry);
+      byKey.set(key, entry);
+    }
+  }
+  // Backfill from chaosEvents (latest event per label wins for impact; count uses).
+  const stats = new Map<string, { label: string; impact: number; kind?: ChaosEventKind; count: number; latest: string; dimensionId: string }>();
+  for (const e of events) {
+    const key = norm(e.label);
+    const prev = stats.get(key);
+    const at = e.createdAt || e.date;
+    if (!prev) {
+      stats.set(key, { label: e.label, impact: e.impact, kind: e.kind, count: 1, latest: at, dimensionId: e.dimensionId });
+    } else {
+      prev.count++;
+      if (at >= prev.latest) {
+        prev.impact = e.impact;
+        prev.kind = e.kind;
+        prev.latest = at;
+        prev.dimensionId = e.dimensionId;
+        prev.label = e.label;
+      }
+    }
+  }
+  for (const [key, st] of stats) {
+    const existing = byKey.get(key);
+    if (existing) {
+      if (existing.uses < st.count) existing.uses = st.count;
+      continue;
+    }
+    const slug = key.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
+    const entry: ChaosEventMemory = {
+      id: `mem-${slug || crypto.randomUUID()}`,
+      label: st.label,
+      impact: st.impact,
+      uses: st.count,
+      lastUsedAt: st.latest,
+      lastDimensionId: st.dimensionId,
+      ...(st.kind ? { kind: st.kind } : {}),
+    };
+    out.push(entry);
+    byKey.set(key, entry);
+  }
+  out.sort((a, b) => b.uses - a.uses || b.lastUsedAt.localeCompare(a.lastUsedAt));
+  return out;
+}
+
+/** Sanitize chaos boosts — keep well-formed one-shots, drop the rest. */
+function sanitizeChaosBoosts(raw: unknown): ChaosBoost[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ChaosBoost[] = [];
+  const seen = new Set<string>();
+  for (const x of raw) {
+    if (!x || typeof x !== 'object') continue;
+    const b = x as Record<string, unknown>;
+    if (typeof b.id !== 'string' || !b.id || seen.has(b.id)) continue;
+    if (typeof b.dimensionId !== 'string' || !b.dimensionId) continue;
+    if (typeof b.label !== 'string' || !b.label.trim()) continue;
+    const relief = typeof b.relief === 'number' && Number.isFinite(b.relief)
+      ? Math.max(0, Math.min(100, Math.round(b.relief)))
+      : 0;
+    if (relief <= 0) continue;
+    let doneAt: string | undefined;
+    if (typeof b.doneAt === 'string' && b.doneAt && isValidDateKey(b.doneAt)) doneAt = b.doneAt;
+    seen.add(b.id);
+    out.push({
+      id: b.id,
+      dimensionId: b.dimensionId,
+      label: b.label.trim().slice(0, 120),
+      relief,
+      createdAt: typeof b.createdAt === 'string' && b.createdAt ? b.createdAt : new Date().toISOString(),
+      ...(doneAt ? { doneAt } : {}),
+    });
+  }
+  return out;
+}
+
+/** Sanitize routines — keep well-formed entries, drop the rest. */
+function sanitizeRoutines(raw: unknown): Routine[] {
+  if (!Array.isArray(raw)) return [];
+  const out: Routine[] = [];
+  for (const x of raw) {
+    if (!x || typeof x !== 'object') continue;
+    const r = x as Record<string, unknown>;
+    if (typeof r.id !== 'string' || !r.id) continue;
+    if (typeof r.triggerId !== 'string' || !r.triggerId) continue;
+    if (typeof r.name !== 'string' || !r.name) continue;
+    if (!Array.isArray(r.steps)) continue;
+    // Repair steps individually (drop the bad step, keep the routine):
+    // one corrupt step must never delete the whole protocol.
+    const steps: Routine['steps'] = [];
+    const seenStepIds = new Set<string>();
+    for (const s of r.steps) {
+      if (!s || typeof s !== 'object') continue;
+      const st = s as Record<string, unknown>;
+      if (typeof st.id !== 'string' || !st.id || seenStepIds.has(st.id)) continue;
+      if (typeof st.label !== 'string' || !st.label.trim()) continue;
+      seenStepIds.add(st.id);
+      steps.push({
+        id: st.id,
+        label: st.label.trim().slice(0, 120),
+        habitId: typeof st.habitId === 'string' && st.habitId ? st.habitId : undefined,
+        order: typeof st.order === 'number' && Number.isFinite(st.order) ? st.order : steps.length,
+      });
+    }
+    steps.sort((a, b) => a.order - b.order);
+    if (typeof r.createdAt !== 'string') continue;
+    // Preserve kind + progress (phase tracking must survive reloads).
+    const progress = r.progress && typeof r.progress === 'object' && !Array.isArray(r.progress)
+      ? (() => {
+          const pr = r.progress as Record<string, unknown>;
+          if (!Array.isArray(pr.doneStepIds)) return undefined;
+          const ids = (pr.doneStepIds as unknown[]).filter((id): id is string => typeof id === 'string');
+          const known = new Set(steps.map((s) => s.id));
+          const kept = ids.filter((id) => known.has(id));
+          return {
+            doneStepIds: kept,
+            updatedAt: typeof pr.updatedAt === 'string' ? pr.updatedAt : new Date().toISOString(),
+          };
+        })()
+      : undefined;
+    out.push({
+      id: r.id,
+      triggerId: r.triggerId,
+      name: r.name,
+      steps,
+      createdAt: r.createdAt,
+      ...(typeof r.kind === 'string' && r.kind ? { kind: r.kind.slice(0, 40) } : {}),
+      ...(progress ? { progress } : {}),
+    });
+  }
+  return out;
+}
+
+/** Sanitize emotional events — keep well-formed entries, drop the rest. */
+function sanitizeEmotionalEvents(raw: unknown): EmotionalEvent[] {
+  if (!Array.isArray(raw)) return [];
+  const out: EmotionalEvent[] = [];
+  for (const x of raw) {
+    if (!x || typeof x !== 'object') continue;
+    const e = x as Record<string, unknown>;
+    if (typeof e.id !== 'string' || !e.id) continue;
+    if (typeof e.title !== 'string') continue;
+    if (typeof e.situation !== 'string') continue;
+    if (!Array.isArray(e.emotions) || e.emotions.some((m: unknown) => typeof m !== 'string')) continue;
+    if (typeof e.createdAt !== 'string') continue;
+    if (e.notes !== undefined && typeof e.notes !== 'string') continue;
+    if (e.archived !== undefined && typeof e.archived !== 'boolean') continue;
+    const closure = typeof e.closureNote === 'string' ? e.closureNote.trim().slice(0, 500) : '';
+    out.push({
+      id: e.id,
+      title: e.title,
+      situation: e.situation,
+      emotions: e.emotions as EmotionalEvent['emotions'],
+      createdAt: e.createdAt,
+      notes: typeof e.notes === 'string' ? e.notes : undefined,
+      archived: e.archived === true,
+      closureNote: closure ? closure : undefined,
+    });
+  }
+  return out;
+}
+
+/** Sanitize emotional checks — keep well-formed entries, drop the rest. */
+function sanitizeEmotionalChecks(raw: unknown): EmotionalCheck[] {
+  if (!Array.isArray(raw)) return [];
+  const out: EmotionalCheck[] = [];
+  for (const x of raw) {
+    if (!x || typeof x !== 'object') continue;
+    const c = x as Record<string, unknown>;
+    if (typeof c.id !== 'string' || !c.id) continue;
+    if (typeof c.eventId !== 'string' || !c.eventId) continue;
+    if (typeof c.date !== 'string' || !isValidDateKey(c.date)) continue;
+    if (typeof c.intensity !== 'number' || !Number.isFinite(c.intensity) || c.intensity < 1 || c.intensity > 10) continue;
+    if (c.note !== undefined && typeof c.note !== 'string') continue;
+    if (c.createdAt !== undefined && typeof c.createdAt !== 'string') continue;
+    out.push({
+      id: c.id,
+      eventId: c.eventId,
+      date: c.date,
+      intensity: c.intensity,
+      note: typeof c.note === 'string' ? c.note : undefined,
+      intensities: sanitizeIntensityMap(c.intensities),
+      noteEmotions: cleanEmotionTags(c.noteEmotions),
+      createdAt: typeof c.createdAt === 'string' ? c.createdAt : undefined,
+    });
+  }
+  return out;
 }
 
 /** Sanitize missions (v0.7.0) — keep well-formed entries, drop the rest. */
@@ -425,28 +863,6 @@ function sanitizeMissions(raw: unknown): Mission[] {
   return out;
 }
 
-/** Sanitize imported Obsidian notes (v0.6.5) — keep well-formed, cap size. */
-function sanitizeObsidianNotes(raw: unknown): ObsidianNote[] {
-  if (!Array.isArray(raw)) return [];
-  const out: ObsidianNote[] = [];
-  for (const x of raw) {
-    if (!x || typeof x !== 'object') continue;
-    const n = x as Record<string, unknown>;
-    if (typeof n.id !== 'string' || !n.id) continue;
-    if (typeof n.fileName !== 'string' || !n.fileName) continue;
-    if (typeof n.content !== 'string') continue;
-    if (typeof n.importedAt !== 'string') continue;
-    out.push({
-      id: n.id,
-      fileName: n.fileName,
-      content: n.content.slice(0, 200_000), // 200 KB per note max
-      importedAt: n.importedAt,
-    });
-    if (out.length >= 500) break; // 500 notes max
-  }
-  return out;
-}
-
 /** Sanitize projects (v0.6.0) — keep well-formed entries, repair the rest. */
 function sanitizeProjects(raw: unknown): Project[] {
   if (!Array.isArray(raw)) return [];
@@ -476,39 +892,20 @@ function sanitizeEnergies(raw: unknown): Record<string, number> {
   return out;
 }
 
-/** Sanitize protocols (v0.6.0). */
-function sanitizeProtocols(raw: unknown): Protocol[] {
-  if (!Array.isArray(raw)) return [];
-  return raw.filter((x): x is Protocol => {
-    if (!x || typeof x !== 'object') return false;
-    const p = x as Record<string, unknown>;
-    return typeof p.id === 'string'
-      && typeof p.title === 'string'
-      && typeof p.claim === 'string'
-      && typeof p.source === 'string'
-      && typeof p.domain === 'string';
-  });
-}
-
-/** Sanitize feed configs (v0.6.1). */
-function sanitizeFeeds(raw: unknown): FeedConfig[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter((x): x is FeedConfig => {
-      if (!x || typeof x !== 'object') return false;
-      const f = x as Record<string, unknown>;
-      return typeof f.id === 'string'
-        && typeof f.url === 'string'
-        && typeof f.title === 'string'
-        && typeof f.createdAt === 'string'
-        && typeof f.enabled === 'boolean';
-    })
-    .map((f) => ({
-      ...f,
-      lastGuids: Array.isArray(f.lastGuids)
-        ? f.lastGuids.filter((g: unknown): g is string => typeof g === 'string').slice(-120)
-        : [],
-    }));
+/** Sanitize urge SOS map: Record<typeId, 1-5 short labels>. Drops junk, keeps user SOS kits. */
+function sanitizeUrgeSosSteps(raw: unknown): Record<string, string[]> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof k !== 'string' || !k || !Array.isArray(v)) continue;
+    const steps = (v as unknown[])
+      .filter((s): s is string => typeof s === 'string')
+      .map(s => s.trim().slice(0, 80))
+      .filter(Boolean)
+      .slice(0, 5);
+    if (steps.length > 0) out[k] = steps;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 /** Sanitize user preferences from stored data. */
@@ -516,25 +913,50 @@ function sanitizePreferences(raw: unknown): UserPreferences {
   const defaults: UserPreferences = { darkMode: false, theme: '' };
   if (!raw || typeof raw !== 'object') return defaults;
   const p = raw as Record<string, unknown>;
-  const provider = p.aiProvider === 'openrouter' || p.aiProvider === 'ollama' ? p.aiProvider : 'auto';
+  const provider = p.aiProvider === 'opencode' || p.aiProvider === 'openrouter' || p.aiProvider === 'deepseek' || p.aiProvider === 'ollama' ? p.aiProvider : 'auto';
   return {
     darkMode: p.darkMode === true,
     theme: typeof p.theme === 'string' ? p.theme : '',
     aiProvider: provider,
     aiModel: typeof p.aiModel === 'string' ? p.aiModel : 'deepseek/deepseek-v4-flash',
     aiApiKey: typeof p.aiApiKey === 'string' ? p.aiApiKey : '',
-    knowledgeAutoSuggest: p.knowledgeAutoSuggest === false ? false : true,
-    stickyMax: typeof p.stickyMax === 'number' && p.stickyMax >= 1 && p.stickyMax <= 8 ? p.stickyMax : 3,
-    ingestAiEnabled: p.ingestAiEnabled === false ? false : true,
-    knowledgeAutoAdopt: p.knowledgeAutoAdopt === true, // opt-in: never auto-create habits from feeds by default
-    autoIngestEnabled: p.autoIngestEnabled === false ? false : true,
-    autoIngestIntervalHours: typeof p.autoIngestIntervalHours === 'number' && p.autoIngestIntervalHours >= 1 && p.autoIngestIntervalHours <= 72 ? p.autoIngestIntervalHours : 6,
-    autostartEnabled: p.autostartEnabled === false ? false : true,
     missionAutoEnabled: p.missionAutoEnabled === false ? false : true,
     compactGrid: p.compactGrid === true,
     autoCompact: p.autoCompact === false ? false : true,
     compactThreshold: typeof p.compactThreshold === 'number' && p.compactThreshold >= 10 && p.compactThreshold <= 100 ? p.compactThreshold : 30,
     compactLevel: p.compactLevel === 1 || p.compactLevel === 2 ? p.compactLevel : 0,
+    emotionalBackfillDone: p.emotionalBackfillDone === true,
+    emotionalCheckReminder: p.emotionalCheckReminder === false ? false : true,
+    lastEmotionalReminderDate: typeof p.lastEmotionalReminderDate === 'string' ? p.lastEmotionalReminderDate : '',
+    // Preserve the rest of the type — dropping them on every load silently
+    // reset user settings (e.g. a custom depression threshold back to 70).
+    soundEnabled: p.soundEnabled !== false,
+    memoryReminderEnabled: p.memoryReminderEnabled === true,
+    memoryReminderTime: typeof p.memoryReminderTime === 'string' ? p.memoryReminderTime : '20:00',
+    lastMemoryReminderDate: typeof p.lastMemoryReminderDate === 'string' ? p.lastMemoryReminderDate : '',
+    birthDate: typeof p.birthDate === 'string' ? p.birthDate : undefined,
+    birthTime: typeof p.birthTime === 'string' ? p.birthTime : undefined,
+    birthLat: typeof p.birthLat === 'number' && Number.isFinite(p.birthLat) ? p.birthLat : undefined,
+    birthLon: typeof p.birthLon === 'number' && Number.isFinite(p.birthLon) ? p.birthLon : undefined,
+    depressionAlertThreshold: typeof p.depressionAlertThreshold === 'number' && Number.isFinite(p.depressionAlertThreshold)
+      ? Math.max(0, Math.min(100, p.depressionAlertThreshold)) : 70,
+    outingGuardSeeded: p.outingGuardSeeded === true,
+    depressionProtocolSeeded: p.depressionProtocolSeeded === true,
+    principleSeedsSeeded: p.principleSeedsSeeded === true,
+    wellbeingNewSeen: p.wellbeingNewSeen === true,
+    lastPrincipleResetDay: typeof p.lastPrincipleResetDay === 'string' ? p.lastPrincipleResetDay : '',
+    principleMorningReminder: p.principleMorningReminder === false ? false : true,
+    principleEveningReminder: p.principleEveningReminder === false ? false : true,
+    lastPrincipleMorningDate: typeof p.lastPrincipleMorningDate === 'string' ? p.lastPrincipleMorningDate : '',
+    lastPrincipleEveningDate: typeof p.lastPrincipleEveningDate === 'string' ? p.lastPrincipleEveningDate : '',
+    autoArchiveGhosts: p.autoArchiveGhosts === false ? false : true,
+    lastAutoArchiveDay: typeof p.lastAutoArchiveDay === 'string' ? p.lastAutoArchiveDay : '',
+    gridAutoOrder: typeof p.gridAutoOrder === 'boolean' ? p.gridAutoOrder : undefined,
+    gridMinimal: typeof p.gridMinimal === 'boolean' ? p.gridMinimal : undefined,
+    hiddenChaosDimensionIds: Array.isArray(p.hiddenChaosDimensionIds)
+      ? Array.from(new Set((p.hiddenChaosDimensionIds as unknown[]).filter((x): x is string => typeof x === 'string' && x.length > 0)))
+      : [],
+    urgeSosSteps: sanitizeUrgeSosSteps(p.urgeSosSteps),
   };
 }
 
@@ -626,39 +1048,6 @@ export function setCheckInProject(habitId: string, date: string, projectId?: str
   }
 }
 
-// --- Protocols & ingestion (v0.6.0) ---
-export function getProtocols(): Protocol[] {
-  return data.protocols ?? [];
-}
-
-export function setProtocols(protocols: Protocol[]): void {
-  data.protocols = protocols;
-  notify();
-}
-
-export function addIngestedSource(title: string, rawText: string): IngestedSource {
-  const src: IngestedSource = {
-    id: crypto.randomUUID(),
-    title,
-    rawText,
-    createdAt: new Date().toISOString(),
-    ingested: false,
-  };
-  data.ingestedSources = [...(data.ingestedSources ?? []), src];
-  notify();
-  return src;
-}
-
-export function getIngestedSources(): IngestedSource[] {
-  return [...(data.ingestedSources ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-}
-
-/** Marks an ingested source as processed. */
-export function markIngestedSource(id: string): void {
-  const s = (data.ingestedSources ?? []).find((x) => x.id === id);
-  if (s) { s.ingested = true; notify(); }
-}
-
 // --- Recommendation dismissal (v0.6.1) ---
 /** Recommendation keys the user set aside (persisted, survives restarts). */
 export function getDismissedRecs(): string[] {
@@ -678,59 +1067,6 @@ export function resetDismissedRecs(): void {
     data.dismissedRecs = [];
     notify();
   }
-}
-
-export function deleteIngestedSource(id: string): void {
-  data.ingestedSources = (data.ingestedSources ?? []).filter((x) => x.id !== id);
-  notify();
-}
-
-// --- Permanent automated feeds (v0.6.1) ---
-export function getFeeds(): FeedConfig[] {
-  return data.feeds ?? [];
-}
-
-export function addFeed(url: string, title?: string): FeedConfig {
-  const feed: FeedConfig = {
-    id: crypto.randomUUID(),
-    url: url.trim(),
-    title: title?.trim() || url.trim(),
-    enabled: true,
-    createdAt: new Date().toISOString(),
-    lastGuids: [],
-  };
-  data.feeds = [...(data.feeds ?? []), feed];
-  notify();
-  return feed;
-}
-
-export function updateFeed(id: string, updates: Partial<Omit<FeedConfig, 'id' | 'createdAt'>>): void {
-  const f = (data.feeds ?? []).find((x) => x.id === id);
-  if (!f) return;
-  Object.assign(f, updates);
-  notify();
-}
-
-export function deleteFeed(id: string): void {
-  data.feeds = (data.feeds ?? []).filter((x) => x.id !== id);
-  notify();
-}
-
-/** Persist the new feed state after a cycle (guids + lastFetchAt). */
-export function saveFeeds(feeds: FeedConfig[]): void {
-  data.feeds = feeds;
-  notify();
-}
-
-/**
- * Apply one full auto-ingest cycle in a single save: feeds (updated dedupe
- * state), merged protocol library, and the newly recorded source entries.
- */
-export function applyFeedIngest(outcome: FeedCycleOutcome): void {
-  data.feeds = outcome.feeds;
-  data.protocols = outcome.protocols;
-  data.ingestedSources = [...(data.ingestedSources ?? []), ...outcome.sources];
-  notify();
 }
 
 /** Experiment CRUD */
@@ -774,6 +1110,47 @@ export function deleteExperiment(id: string): void {
   notify();
 }
 
+// --- Private control check-ins (PPCS-inspired, non-diagnostic) ---
+function privateCheckList(): PrivateControlCheck[] {
+  if (!Array.isArray(data.privateChecks)) data.privateChecks = [];
+  return data.privateChecks;
+}
+
+export function getPrivateChecks(): PrivateControlCheck[] {
+  return [...privateCheckList()].sort((a, b) => b.date.localeCompare(a.date));
+}
+
+export function addPrivateCheck(input: Omit<PrivateControlCheck, 'id' | 'createdAt'>): PrivateControlCheck {
+  const clamp = (v: number) => Math.max(1, Math.min(5, Math.round(v)));
+  const check: PrivateControlCheck = {
+    id: crypto.randomUUID(),
+    date: input.date,
+    control: clamp(input.control),
+    priority: clamp(input.priority),
+    conflict: clamp(input.conflict),
+    relapse: clamp(input.relapse),
+    distress: clamp(input.distress),
+    functioning: clamp(input.functioning),
+    createdAt: new Date().toISOString(),
+  };
+  // One check per day: replace today's entry rather than stacking duplicates.
+  const list = privateCheckList();
+  const idx = list.findIndex((c) => c.date === check.date);
+  if (idx >= 0) list[idx] = { ...check, id: list[idx].id };
+  else list.push(check);
+  notify();
+  return idx >= 0 ? list[idx] : check;
+}
+
+export function deletePrivateCheck(id: string): boolean {
+  const list = privateCheckList();
+  const idx = list.findIndex((c) => c.id === id);
+  if (idx < 0) return false;
+  list.splice(idx, 1);
+  notify();
+  return true;
+}
+
 // --- Urge Surfing re-exports (store lives in urgeSurfing.ts) ---
 export {
   addUrgeEntry,
@@ -788,6 +1165,9 @@ export {
   URGE_TYPES,
   getAllUrgeTypes,
   getDefaultCounterHabits,
+  getSosSteps,
+  setSosSteps,
+  cleanSosSteps,
   addCustomUrgeType,
   updateCustomUrgeType,
   deleteCustomUrgeType,
@@ -959,7 +1339,9 @@ function loadData(): AppData {
   } catch { /* raw backup also corrupt */ }
   // Last resort: try to read raw legacy JSON and migrate it
   const migrated = migrateLegacyPrimaryData();
-  if (migrated) return migrated;
+  if (migrated) {
+    return migrated;
+  }
   // If we got here, all localStorage is empty or corrupt.
   // The file backup at %APPDATA%/LifeTrack/ may have data from a
   // previous install or browser session. Schedule an async check.
@@ -1015,9 +1397,86 @@ async function recoveryDebugLog(line: string): Promise<void> {
  * (highest habit+check-in count), sanitizing it and re-saving as primary.
  * Returns true if data was recovered. No-op in the browser or when none exists.
  */
+/**
+ * Boot storage diagnostics, persisted to recovery-debug.log (the only
+ * durable channel — console output is lost). Answers definitively whether
+ * localStorage writes are failing (quota) and what each layer holds.
+ */
+async function logStorageDiagnostics(): Promise<void> {
+  try {
+    const kb = (n: number): string => `${Math.round(n / 1024)}kb`;
+    const sizes: Record<string, number> = {};
+    let upgradeKeys = 0;
+    let totalKeys = 0;
+    let totalBytes = 0;
+    const biggest: { k: string; n: number }[] = [];
+    try {
+      totalKeys = localStorage.length;
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        let n = 0;
+        try { n = (localStorage.getItem(k) ?? '').length; } catch { /* ignore */ }
+        totalBytes += n;
+        if (k.startsWith(UPGRADE_BACKUP_PREFIX)) upgradeKeys++;
+        if (k === STORAGE_KEY || k === BACKUP_KEY || k === RAW_JSON_KEY) {
+          sizes[k] = n;
+        }
+        biggest.push({ k: k.slice(0, 48), n });
+      }
+    } catch { /* unreadable storage */ }
+    biggest.sort((a, b) => b.n - a.n);
+    const topKeys = biggest.slice(0, 8).map((x) => `${x.k}=${Math.round(x.n / 1024)}kb`).join(' ');
+    // Graduated quota probe: 1MB then 5MB. Removed immediately after.
+    let probe = 'unavailable';
+    try {
+      const blob = 'x'.repeat(1024 * 1024);
+      localStorage.setItem('__lifetrack_quota_probe__', blob);
+      probe = '1mb-ok';
+      localStorage.removeItem('__lifetrack_quota_probe__');
+      const blob5 = 'x'.repeat(5 * 1024 * 1024);
+      localStorage.setItem('__lifetrack_quota_probe__', blob5);
+      probe = '5mb-ok';
+      localStorage.removeItem('__lifetrack_quota_probe__');
+    } catch {
+      probe = probe === 'unavailable' ? 'unavailable' : 'QUOTA_FAIL';
+      try { localStorage.removeItem('__lifetrack_quota_probe__'); } catch { /* ignore */ }
+    }
+    const memEv = (data.emotionalEvents ?? []).length;
+    const memCh = (data.emotionalChecks ?? []).length;
+    let memBytes = 0;
+    try { memBytes = JSON.stringify(data).length; } catch { /* ignore */ }
+    // Parsed envelope census: what did localStorage ACTUALLY persist?
+    let envCensus = 'env=unreadable';
+    try {
+      const rawEnv = localStorage.getItem(STORAGE_KEY);
+      if (rawEnv) {
+        const parsed = JSON.parse(rawEnv);
+        const d = parsed && typeof parsed === 'object' && 'd' in parsed
+          ? (parsed as Record<string, unknown>).d as Record<string, unknown>
+          : (parsed as Record<string, unknown>);
+        const len = (k: string): number => (Array.isArray(d[k]) ? (d[k] as unknown[]).length : -1);
+        envCensus =
+          `envHabits=${len('habits')} envCheckins=${len('checkIns')} envEvents=${len('emotionalEvents')} ` +
+          `envEmoChecks=${len('emotionalChecks')}`;
+      } else {
+        envCensus = 'env=missing';
+      }
+    } catch { /* ignore */ }
+    const err = lastStorageError ? `lastErr=${lastStorageError.message.slice(0, 60)}` : 'lastErr=none';
+    await recoveryDebugLog(
+      `storage: primary=${kb(sizes[STORAGE_KEY] ?? 0)} backup=${kb(sizes[BACKUP_KEY] ?? 0)} ` +
+      `raw=${kb(sizes[RAW_JSON_KEY] ?? 0)} upgrades=${upgradeKeys} quotaProbe=${probe} ` +
+      `totalKeys=${totalKeys} totalBytes=${kb(totalBytes)} top=[${topKeys}] ` +
+      `memBytes=${kb(memBytes)} memEvents=${memEv} memChecks=${memCh} ${envCensus} ${err}`,
+    );
+  } catch { /* diagnostics must never break boot */ }
+}
+
 export async function attemptFileRecovery(): Promise<boolean> {
   if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return false;
   await recoveryDebugLog('attemptFileRecovery: start');
+  await logStorageDiagnostics();
   try {
     const [{ appDataDir, documentDir, desktopDir, join }, { readTextFile, exists, readDir }] = await Promise.all([
       import('@tauri-apps/api/path'),
@@ -1032,7 +1491,9 @@ export async function attemptFileRecovery(): Promise<boolean> {
     };
     await one(await documentDir().catch(() => undefined), 'LifeTrack-Backups', 'lifetrack-backup-');
     await one(await desktopDir().catch(() => undefined), 'LifeTrack-Backups', 'lifetrack-backup-');
-    await one(await appDataDir().catch(() => undefined), 'LifeTrack-Backups', 'lifetrack-backup-');
+    // NOTE: %APPDATA%/LifeTrack-Backups was removed: nothing ever writes
+    // timestamped backups there (Rust → %APPDATA%/backups, TS → persistent
+    // files), it only produced a "dir missing" log line every boot.
     await one(await appDataDir().catch(() => undefined), 'backups', 'lifetrack-backup-');
     await one(await appDataDir().catch(() => undefined), 'LifeTrack', 'lifetrack-persistent.');
     await one(await documentDir().catch(() => undefined), 'LifeTrack-Backups', 'lifetrack-persistent.');
@@ -1040,15 +1501,35 @@ export async function attemptFileRecovery(): Promise<boolean> {
 
     let best: AppData = null as unknown as AppData;
     let bestWeight = -1;
+    // Richest backup in emotional data (for one-time backfill repair).
+    let bestEmotional: AppData = null as unknown as AppData;
+    let bestEmotionalCount = 0;
+    // Every per-zone `cause` ever seen, keyed by normalizedHabit::dimension.
+    // Past import-restores stripped causes (Gym/selfesteem incident) — the
+    // gap-fill below resurrects them from any scanned backup that still has
+    // them. First cause seen wins (they are user-written and stable).
+    const causesByHabitDim = new Map<string, string>();
 
     const consider = (data: unknown): void => {
       try {
         const sanitized = sanitizeData(data);
+        for (const h of sanitized.habits) {
+          const key = normalizeHabitName(h.name);
+          for (const l of h.chaosLinks ?? []) {
+            if (!l.cause) continue;
+            const k = `${key}::${l.dimension}`;
+            if (!causesByHabitDim.has(k)) causesByHabitDim.set(k, l.cause);
+          }
+        }
         // Weight = amount of real user data; biases toward richer backups.
         const weight = sanitized.habits.length * 10 + sanitized.checkIns.length
           + sanitized.notes.length + sanitized.urges.length + sanitized.personas.length
-          + sanitized.levers.length + sanitized.journalEntries.length + sanitized.challenges.length;
+          + sanitized.levers.length + sanitized.journalEntries.length + sanitized.challenges.length
+          + (sanitized.emotionalEvents ?? []).length * 5 + (sanitized.emotionalChecks ?? []).length
+          + (sanitized.routines ?? []).length * 2;
         if (weight > bestWeight) { best = sanitized; bestWeight = weight; }
+        const emoCount = (sanitized.emotionalEvents ?? []).length + (sanitized.emotionalChecks ?? []).length;
+        if (emoCount > bestEmotionalCount) { bestEmotional = sanitized; bestEmotionalCount = emoCount; }
       } catch { /* skip unparseable */ }
     };
 
@@ -1095,14 +1576,73 @@ export async function attemptFileRecovery(): Promise<boolean> {
     }
 
     const current = readEnvelope(STORAGE_KEY);
-    const currentSize = current ? current.habits.length + current.checkIns.length : 0;
-    const bestSize = best.habits.length + best.checkIns.length;
+    const sizeOf = (d: AppData): number => d.habits.length + d.checkIns.length
+      + (d.emotionalEvents ?? []).length + (d.emotionalChecks ?? []).length + (d.routines ?? []).length;
+    const currentSize = current ? sizeOf(current) : 0;
+    const bestSize = sizeOf(best);
     await recoveryDebugLog(`attemptFileRecovery: best=${bestSize} (weight ${bestWeight}), current=${currentSize}`);
+    // Gap-fill missing chaos `cause` notes on the LIVE store from any scanned
+    // backup (repairs past import-restore stripping). Only fills blanks —
+    // never overwrites — and saves only when something actually healed.
+    // Placed FIRST (before the emotional backfill's early return) so it runs
+    // on every boot with a usable current store, restore or not.
+    try {
+      let healedCauses = 0;
+      for (const h of data.habits) {
+        if (h.archived || !h.chaosLinks) continue;
+        const key = normalizeHabitName(h.name);
+        for (const l of h.chaosLinks) {
+          if (l.cause) continue;
+          const rescued = causesByHabitDim.get(`${key}::${l.dimension}`);
+          if (rescued) {
+            l.cause = rescued;
+            healedCauses++;
+          }
+        }
+      }
+      if (healedCauses > 0) {
+        const healed = exportAllData();
+        writeEnvelope(STORAGE_KEY, healed);
+        writeEnvelope(BACKUP_KEY, healed);
+        try { localStorage.setItem(RAW_JSON_KEY, JSON.stringify(healed)); } catch { /* best-effort */ }
+        scheduleFileBackup(healed);
+        notify();
+        await recoveryDebugLog(`attemptFileRecovery: HEALED ${healedCauses} chaos cause(s) from scanned backups`);
+      }
+    } catch { /* best-effort: a failed heal must never block boot */ }
+    // One-time repair: if the live state has no emotional data at all but a
+    // scanned backup does (e.g. after the v0.6.2 sanitize-drop incident),
+    // Continuous repair: union any emotional entries present in file backups
+    // but missing locally (by id). Idempotent and cheap — runs every boot.
+    // The old zero-gate (only when current had NO events) left partial
+    // divergence to rot; the flag is still set for backward compatibility.
+    // Merges into the LIVE `data` (never `data = current`): replacing the
+    // live store would discard fresher in-memory state, including repairs
+    // applied earlier in this same boot (e.g. healed chaos causes).
+    if (bestEmotionalCount > 0 && (bestEmotional.emotionalEvents ?? []).length + (bestEmotional.emotionalChecks ?? []).length > 0) {
+      const knownEventIds = new Set((data.emotionalEvents ?? []).map((e) => e.id));
+      const knownCheckIds = new Set((data.emotionalChecks ?? []).map((c) => c.id));
+      const missingEvents = (bestEmotional.emotionalEvents ?? []).filter((e) => !knownEventIds.has(e.id));
+      const missingChecks = (bestEmotional.emotionalChecks ?? []).filter((c) => !knownCheckIds.has(c.id));
+      if (missingEvents.length > 0 || missingChecks.length > 0) {
+        data.emotionalEvents = [...(data.emotionalEvents ?? []), ...missingEvents];
+        data.emotionalChecks = [...(data.emotionalChecks ?? []), ...missingChecks];
+        data.preferences = { ...getPreferences(), emotionalBackfillDone: true };
+        const snap = exportAllData();
+        writeEnvelope(STORAGE_KEY, snap);
+        writeEnvelope(BACKUP_KEY, snap);
+        try { localStorage.setItem(RAW_JSON_KEY, JSON.stringify(snap)); } catch { /* best-effort */ }
+        backfillHabitRecords();
+        scheduleFileBackup(snap);
+        notify();
+        await recoveryDebugLog(`attemptFileRecovery: BACKFILLED ${missingEvents.length} emotional events, ${missingChecks.length} checks`);
+        return true;
+      }
+    }
     if (currentSize >= bestSize) return false; // current data is at least as complete
 
     console.info(`[LifeTrack] Filesystem recovery: restoring ${best.habits.length} habits, ${best.checkIns.length} check-ins, ${best.notes.length} notes.`);
     deduplicateDataInPlace(best);
-    quarantineJunkInto(best);
     writeEnvelope(STORAGE_KEY, best);
     writeEnvelope(BACKUP_KEY, best);
     try { localStorage.setItem(RAW_JSON_KEY, JSON.stringify(best)); } catch { /* best-effort */ }
@@ -1152,9 +1692,12 @@ function freshData(): AppData {
     challenges: [],
     personas: [],
     levers: [],
-    patternTracks: [],
     reflections: [],
-    psychoHistory: [],
+    routines: [],
+    chaosEventMemory: [],
+    privateChecks: [],
+    emotionalEvents: [],
+    emotionalChecks: [],
     preferences: { darkMode: false, theme: '' },
   };
 }
@@ -1214,9 +1757,12 @@ export function restoreUpgradeBackup(backupKey: string): boolean {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || !('d' in parsed)) return false;
     const envelope = parsed as StorageEnvelope;
-    const data = sanitizeData(envelope.d);
-    writeEnvelope(STORAGE_KEY, data);
-    writeEnvelope(BACKUP_KEY, data);
+    const restored = sanitizeData(envelope.d);
+    writeEnvelope(STORAGE_KEY, restored);
+    writeEnvelope(BACKUP_KEY, restored);
+    data = restored;
+    backfillHabitRecords();
+    notify();
     console.info(`[LifeTrack] ✅ Restored from upgrade backup: ${backupKey}`);
     return true;
   } catch {
@@ -1427,7 +1973,14 @@ function doSave(d: AppData): void {
   const hasData = d.habits.length > 0 || d.checkIns.length > 0 || d.notes.length > 0
     || (d.urges && d.urges.length > 0) || (d.experiments && d.experiments.length > 0)
     || (d.moods && Object.keys(d.moods).length > 0)
-    || (d.capacities && d.capacities.length > 0);
+    || (d.capacities && d.capacities.length > 0)
+    // Chaos-only data (principles, boosts, events, routines) is real user data
+    // too: never let the empty-data safety net swallow it.
+    || (d.chaosDimensions && d.chaosDimensions.some((dim) => (dim.triggers?.length ?? 0) > 0))
+    || (d.chaosBoosts && d.chaosBoosts.length > 0)
+    || (d.chaosEvents && d.chaosEvents.length > 0)
+    || (d.chaosEventMemory && d.chaosEventMemory.length > 0)
+    || (d.routines && d.routines.length > 0);
   if (!hasData) {
     const existing = readEnvelope(STORAGE_KEY) || readEnvelope(BACKUP_KEY);
     // Also try reading raw legacy format
@@ -1454,9 +2007,6 @@ function doSave(d: AppData): void {
   }
   saveInFlight = true;
   try {
-    // Self-healing quarantine: whatever path mutated data (restore, import,
-    // legacy migration), junk entries never survive a save.
-    if (quarantineJunkInto(d) > 0) console.info('[LifeTrack] quarantined feed-junk habit(s) during save');
     const primaryOk = writeEnvelope(STORAGE_KEY, d);
     if (primaryOk) {
       const backupOk = writeEnvelope(BACKUP_KEY, d);
@@ -1481,7 +2031,25 @@ function doSave(d: AppData): void {
         lastSavedAt = Date.now();
         try { localStorage.setItem(RAW_JSON_KEY, JSON.stringify(d)); } catch { /* best-effort */ }
       } else {
-        console.error('Critical: both primary and backup storage failed. Data may be lost on reload.');
+        // Both failed — most likely quota: drop the heavy emergency copies
+        // (raw JSON + old upgrade snapshots) and retry once before giving up.
+        // Purging secondary copies to save PRIMARY data is the right trade.
+        try { localStorage.removeItem(RAW_JSON_KEY); } catch { /* ignore */ }
+        try { pruneOldBackups(2); } catch { /* ignore */ }
+        if (writeEnvelope(STORAGE_KEY, d)) {
+          lastSavedAt = Date.now();
+          writeEnvelope(BACKUP_KEY, d);
+          scheduleFileBackup(d);
+          lastStorageError = null;
+          console.info('[LifeTrack] Storage recovered after emergency purge.');
+        } else {
+          noteStorageError('Sauvegarde locale impossible (stockage plein ?). Tes coches sont en mémoire : exporte un JSON maintenant, rien ne sera perdu au prochain démarrage.');
+          console.error('Critical: both primary and backup storage failed. Data may be lost on reload.');
+          // The file layer may still work — keep feeding it, and re-render
+          // so the UI can shout (silent loss is the worst outcome).
+          scheduleFileBackup(d);
+          notify();
+        }
       }
     }
   } finally {
@@ -1504,6 +2072,18 @@ function scheduleSave(d: AppData): void {
     pendingSave = false;
     doSave(d);
   }, SAVE_DEBOUNCE_MS);
+}
+
+// Force an immediate full save now (used by the storage-error "Réessayer"
+// button). Unlike flushSave (which only flushes a pending write), this
+// always writes the live store — then surfaces success or a fresh error.
+export function forceSaveNow(): void {
+  if (saveTimer !== null) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  pendingSave = false;
+  doSave(data);
 }
 
 // Force immediate flush (useful before export, app close, or page unload).
@@ -1560,15 +2140,51 @@ interface UndoEntry {
   date: string;
   previousState: boolean; // was it checked before the toggle?
   previousCount?: number; // what was the count before?
+  previousSubIds?: string[]; // sub-coches done before the toggle
+  previousPartial?: boolean; // doux flag before the toggle
 }
 const undoStack: UndoEntry[] = [];
 const redoStack: UndoEntry[] = [];
 const MAX_UNDO = 50;
 
+function snapshotSubs(c: CheckIn | undefined): Pick<UndoEntry, 'previousSubIds' | 'previousPartial'> {
+  return {
+    previousSubIds: c?.subIds ? [...c.subIds] : undefined,
+    previousPartial: c?.partial,
+  };
+}
+
 export function pushUndo(habitId: string, date: string, previousState: boolean, previousCount?: number): void {
-  undoStack.push({ habitId, date, previousState, previousCount });
+  const existing = getCheckIn(habitId, date);
+  undoStack.push({ habitId, date, previousState, previousCount, ...snapshotSubs(existing) });
   if (undoStack.length > MAX_UNDO) undoStack.shift();
   redoStack.length = 0; // clear redo on new action
+}
+
+function applyUndoEntry(entry: UndoEntry): void {
+  const existing = getCheckIn(entry.habitId, entry.date);
+  if (existing) {
+    existing.completed = entry.previousState;
+    existing.count = entry.previousCount ?? (entry.previousState ? 1 : 0);
+    existing.subIds = entry.previousSubIds ? [...entry.previousSubIds] : undefined;
+    existing.partial = entry.previousPartial;
+  } else if (entry.previousState) {
+    data.checkIns.push({
+      habitId: entry.habitId, date: entry.date, completed: true,
+      count: entry.previousCount ?? 1,
+      ...(entry.previousSubIds ? { subIds: [...entry.previousSubIds] } : {}),
+      ...(entry.previousPartial ? { partial: true } : {}),
+    });
+  }
+}
+
+function currentEntry(habitId: string, date: string, previousState: boolean, previousCount?: number): UndoEntry {
+  const existing = getCheckIn(habitId, date);
+  return {
+    habitId, date, previousState,
+    previousCount: previousCount ?? (existing ? (existing.count ?? (existing.completed ? 1 : 0)) : 0),
+    ...snapshotSubs(existing),
+  };
 }
 
 export function undoLastToggle(): UndoEntry | null {
@@ -1578,20 +2194,15 @@ export function undoLastToggle(): UndoEntry | null {
   const currentCompleted = existing ? existing.completed : false;
   const currentCount = existing ? (existing.count ?? (existing.completed ? 1 : 0)) : 0;
 
-  redoStack.push({ habitId: entry.habitId, date: entry.date, previousState: currentCompleted, previousCount: currentCount });
+  redoStack.push(currentEntry(entry.habitId, entry.date, currentCompleted, currentCount));
 
   // Guard: if the habit was deleted in the meantime, the undo is a no-op.
   if (!data.habits.some((h) => h.id === entry.habitId)) {
     notify();
     return entry;
   }
-  // Reverse the toggle
-  if (existing) {
-    existing.completed = entry.previousState;
-    existing.count = entry.previousCount ?? (entry.previousState ? 1 : 0);
-  } else if (entry.previousState) {
-    data.checkIns.push({ habitId: entry.habitId, date: entry.date, completed: true, count: entry.previousCount ?? 1 });
-  }
+  // Reverse the toggle (completed + count + sub-coches together)
+  applyUndoEntry(entry);
   notify();
   return entry;
 }
@@ -1603,23 +2214,34 @@ export function redoLastUndo(): UndoEntry | null {
   const currentCompleted = existing ? existing.completed : false;
   const currentCount = existing ? (existing.count ?? (existing.completed ? 1 : 0)) : 0;
 
-  undoStack.push({ habitId: entry.habitId, date: entry.date, previousState: currentCompleted, previousCount: currentCount });
+  undoStack.push(currentEntry(entry.habitId, entry.date, currentCompleted, currentCount));
 
   if (!data.habits.some((h) => h.id === entry.habitId)) {
     notify();
     return entry;
   }
-  if (existing) {
-    existing.completed = entry.previousState;
-    existing.count = entry.previousCount ?? (entry.previousState ? 1 : 0);
-  } else if (entry.previousState) {
-    data.checkIns.push({ habitId: entry.habitId, date: entry.date, completed: true, count: entry.previousCount ?? 1 });
-  }
+  applyUndoEntry(entry);
   notify();
   return entry;
 }
 
 // --- Storage health ---
+// --- Storage failure surfacing ---
+// A failed save used to be a console line nobody reads — while the user kept
+// checking habits into memory that would never persist (Emotional checks,
+// Sept 8 incident: on disk via the file layer, gone from localStorage).
+// The last failure is now queryable so the UI can shout before data is lost.
+let lastStorageError: { at: number; message: string } | null = null;
+export function getLastStorageError(): { at: number; message: string } | null {
+  return lastStorageError;
+}
+export function clearStorageError(): void {
+  lastStorageError = null;
+}
+function noteStorageError(message: string): void {
+  lastStorageError = { at: Date.now(), message };
+}
+
 export type StorageStatus = 'ok' | 'degraded' | 'unavailable';
 
 export function getStorageStatus(): StorageStatus {
@@ -1663,38 +2285,6 @@ function backfillHabitRecords(): void {
 
 // Run once at startup so legacy data shows records immediately.
 backfillHabitRecords();
-
-// Seed the knowledge library on first load so the preference engine always has
-// curated, evidence-graded protocols to recommend (idempotent, local-only).
-if (Array.isArray(data.protocols) && data.protocols.length === 0) {
-  data.protocols = mergeProtocols([], SEED_PROTOCOLS);
-}
-
-// Seed the permanent auto-ingest feeds on first load (idempotent).
-// Covers BOTH fresh installs (feeds undefined) and legacy data where the key
-// exists as an empty array — otherwise auto-ingestion silently never runs and
-// feels "manual".
-if (!Array.isArray(data.feeds) || data.feeds.length === 0) {
-  data.feeds = DEFAULT_FEEDS.map((f) => ({ ...f, lastGuids: [] }));
-}
-
-// One-time quarantine: habits auto-created from raw feed items (arXiv announce
-// blocks, DOIs, paper titles) are archived, not deleted — non-destructive.
-// Idempotent: already-archived entries are left alone. Runs on module load AND
-// after every restore path (backup/file recovery), which otherwise would
-// resurrect un-quarantined copies.
-function quarantineJunkInto(d: AppData): number {
-  let n = 0;
-  for (const h of d.habits ?? []) {
-    if (!h.archived && isJunkyHabitName(h.name)) {
-      h.archived = true;
-      h.category = 'auto-cleanup';
-      n++;
-    }
-  }
-  return n;
-}
-quarantineJunkInto(data);
 
 // Note: diagnoseStorage() and restoreFromBackupIfNewer() are called by
 // the App component at mount time (not here) to avoid side-effects in tests.
@@ -1742,7 +2332,6 @@ export function restoreFromBackupIfNewer(): boolean {
   // Backup has more data — restore it as primary
   console.warn(`Restoring from backup: ${backup.habits.length} habits, ${backup.checkIns.length} check-ins, ${backup.skills?.length || 0} skills`);
   deduplicateDataInPlace(backup);
-  quarantineJunkInto(backup);
   writeEnvelope(STORAGE_KEY, backup);
   writeEnvelope(BACKUP_KEY, backup);
   try { localStorage.setItem(RAW_JSON_KEY, JSON.stringify(backup)); } catch { /* ignore */ }
@@ -1834,10 +2423,15 @@ export function getHabits(): Habit[] {
   return data.habits.filter((h) => !h.archived).sort((a, b) => a.order - b.order);
 }
 
+/** Archived habits (parked, restorable) — getHabits() excludes them. */
+export function getArchivedHabits(): Habit[] {
+  return data.habits.filter((h) => h.archived).sort((a, b) => a.order - b.order);
+}
+
 // --- Habits ---
 export function addHabit(
   name: string,
-  chaosOpts?: { chaosLinks?: ChaosLink[]; chaosDimension?: string; chaosImpact?: number; chaosThresholdDays?: number },
+  chaosOpts?: { chaosLinks?: ChaosLink[]; chaosDimension?: string; chaosImpact?: number; chaosThresholdDays?: number; chaosPerWeek?: number },
 ): Habit {
   const maxOrder = data.habits.reduce((max, h) => Math.max(max, h.order), -1);
   const links = chaosOpts?.chaosLinks?.filter((l) => l.dimension && l.impact > 0) ?? [];
@@ -1856,6 +2450,7 @@ export function addHabit(
         ? { chaosDimension: chaosOpts.chaosDimension, ...(chaosOpts.chaosImpact !== undefined ? { chaosImpact: chaosOpts.chaosImpact } : {}) }
         : {}),
     ...(chaosOpts?.chaosThresholdDays !== undefined ? { chaosThresholdDays: chaosOpts.chaosThresholdDays } : {}),
+    ...(chaosOpts?.chaosPerWeek !== undefined ? { chaosPerWeek: Math.max(1, Math.min(7, Math.round(chaosOpts.chaosPerWeek))) } : {}),
   };
   // assign pastel color
   const usedColors = data.habits.map((h) => h.color).filter(Boolean);
@@ -1881,6 +2476,12 @@ export function updateHabit(id: string, updates: Partial<Habit>): void {
       const v = cleaned.chaosThresholdDays;
       cleaned.chaosThresholdDays = (typeof v === 'number' && Number.isFinite(v))
         ? Math.max(1, Math.min(90, Math.floor(v)))
+        : undefined;
+    }
+    if ('chaosPerWeek' in cleaned) {
+      const v = cleaned.chaosPerWeek;
+      cleaned.chaosPerWeek = (typeof v === 'number' && Number.isFinite(v))
+        ? Math.max(1, Math.min(7, Math.round(v)))
         : undefined;
     }
     // If dimension is empty string or null, treat as unlinked
@@ -1924,9 +2525,194 @@ export function updateHabit(id: string, updates: Partial<Habit>): void {
         delete cleaned.why;
       }
     }
+    // Validate implementation intentions: trim, drop empties/dupes, cap at 3
+    if ('ifThen' in cleaned) {
+      if (Array.isArray(cleaned.ifThen)) {
+        const seen = new Set<string>();
+        const clean: IfThenPlan[] = [];
+        for (const p of cleaned.ifThen) {
+          if (!p || typeof p !== 'object') continue;
+          const cue = typeof p.cue === 'string' ? p.cue.trim().slice(0, MAX_IF_THEN_TEXT) : '';
+          const action = typeof p.action === 'string' ? p.action.trim().slice(0, MAX_IF_THEN_TEXT) : '';
+          if (!cue || !action) continue;
+          const key = `${cue.toLocaleLowerCase()}→${action.toLocaleLowerCase()}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          clean.push({ cue, action });
+          if (clean.length >= MAX_IF_THEN) break;
+        }
+        cleaned.ifThen = clean.length > 0 ? clean : undefined;
+      } else {
+        delete cleaned.ifThen;
+      }
+    }
+    // Contextual cue (Wood & Neal 2007 / Gardner 2022): trim, drop empties.
+    if ('contextCue' in cleaned) {
+      const cue = cleanContextCue(cleaned.contextCue);
+      cleaned.contextCue = cue;
+    }
+    // WOOP plan: keep only a complete, trimmed plan; drop invalid payloads.
+    if ('woop' in cleaned) {
+      const woop = cleanWoop(cleaned.woop);
+      cleaned.woop = woop;
+    }
+    // Monthly goal unit: only 'days' | 'executions' — anything else falls back
+    // to the default ('executions') so a bad import can never corrupt the grid.
+    if ('goalUnit' in cleaned) {
+      cleaned.goalUnit = cleaned.goalUnit === 'days' || cleaned.goalUnit === 'executions'
+        ? cleaned.goalUnit
+        : undefined;
+    }
+    if ('successPredictors' in cleaned) {
+      if (Array.isArray(cleaned.successPredictors)) {
+        const raw = cleaned.successPredictors as unknown[];
+        const clean = Array.from(new Set(
+          raw
+            .filter((x): x is string => typeof x === 'string')
+            .map((x) => x.trim())
+            .filter((x) => x.length > 0 && x !== id),
+        )).slice(0, 5);
+        cleaned.successPredictors = clean.length > 0 ? clean : undefined;
+      } else {
+        delete cleaned.successPredictors;
+      }
+    }
     data.habits[idx] = { ...data.habits[idx], ...cleaned };
     notify();
   }
+}
+
+// --- Sub-habits ("sous-coches") ---
+// Embedded facets of a parent habit (e.g. Work → "working while depressed").
+// Checking ≥1 sub validates the day as PARTIAL ("doux", streak survives);
+// checking ALL subs — or the parent directly — validates it as FULL.
+
+export function addSubHabit(habitId: string, label: string): SubHabit | null {
+  const habit = data.habits.find((h) => h.id === habitId);
+  if (!habit) return null;
+  const clean = label.trim().slice(0, MAX_SUB_HABIT_LABEL);
+  if (!clean) return null;
+  const subs = habit.subHabits ?? [];
+  if (subs.length >= MAX_SUB_HABITS) return null;
+  if (subs.some((s) => s.label.toLocaleLowerCase() === clean.toLocaleLowerCase())) return null;
+  const sub: SubHabit = {
+    id: crypto.randomUUID(),
+    label: clean,
+    order: subs.reduce((m, s) => Math.max(m, s.order), -1) + 1,
+  };
+  habit.subHabits = [...subs, sub];
+  notify();
+  return sub;
+}
+
+export function renameSubHabit(habitId: string, subId: string, label: string): boolean {
+  const habit = data.habits.find((h) => h.id === habitId);
+  if (!habit?.subHabits) return false;
+  const clean = label.trim().slice(0, MAX_SUB_HABIT_LABEL);
+  if (!clean) return false;
+  const idx = habit.subHabits.findIndex((s) => s.id === subId);
+  if (idx === -1) return false;
+  habit.subHabits[idx] = { ...habit.subHabits[idx], label: clean };
+  notify();
+  return true;
+}
+
+export function deleteSubHabit(habitId: string, subId: string): boolean {
+  const habit = data.habits.find((h) => h.id === habitId);
+  if (!habit?.subHabits) return false;
+  if (!habit.subHabits.some((s) => s.id === subId)) return false;
+  const remaining = habit.subHabits.filter((s) => s.id !== subId);
+  habit.subHabits = remaining.length > 0 ? remaining : undefined;
+  // Drop references to this sub-habit from success-predictor lists.
+  for (const h of data.habits) {
+    if (!h.successPredictors?.includes(subId)) continue;
+    const next = h.successPredictors.filter((id) => id !== subId);
+    h.successPredictors = next.length > 0 ? next : undefined;
+  }
+  // Purge the deleted sub from every check-in, then recompute partial flags.
+  for (const c of data.checkIns) {
+    if (c.habitId !== habitId || !c.subIds?.includes(subId)) continue;
+    const kept = c.subIds.filter((id) => id !== subId);
+    c.subIds = kept.length > 0 ? kept : undefined;
+    if (!c.completed || !c.subIds) {
+      if (!c.completed) { c.subIds = undefined; c.partial = undefined; }
+      else c.partial = undefined; // direct full check, no subs left
+    } else {
+      const total = remaining.length;
+      c.partial = (c.subIds.length < total) || undefined;
+    }
+  }
+  notify();
+  return true;
+}
+
+/**
+ * Toggle one sub-habit for a day. Returns the resulting CheckIn, or null
+ * when the habit/sub doesn't exist.
+ *
+ * Semantics: ≥1 sub done → completed=true; partial=true unless ALL subs
+ * are done (then the day counts as FULL). Unchecking the last sub clears
+ * the day (completed=false). A direct parent check always wins as FULL.
+ */
+export function toggleSubCheck(habitId: string, subId: string, date: string): CheckIn | null {
+  const habit = data.habits.find((h) => h.id === habitId);
+  if (!habit) return null;
+  const subs = habit.subHabits ?? [];
+  if (!subs.some((s) => s.id === subId)) return null;
+  const existing = getCheckIn(habitId, date);
+  if (existing) {
+    const current = existing.count ?? (existing.completed ? 1 : 0);
+    pushUndo(habitId, date, existing.completed, current);
+    const set = new Set(existing.subIds ?? []);
+    if (set.has(subId)) set.delete(subId);
+    else set.add(subId);
+    const done = [...set].filter((id) => subs.some((s) => s.id === id));
+    if (done.length === 0) {
+      existing.subIds = undefined;
+      existing.partial = undefined;
+      existing.completed = false;
+      existing.count = 0;
+    } else {
+      existing.subIds = done;
+      existing.completed = true;
+      if (!existing.count) existing.count = 1;
+      if (!existing.checkedAt) existing.checkedAt = new Date().toISOString();
+      existing.partial = (done.length < subs.length) || undefined;
+    }
+    notify();
+    return existing;
+  }
+  pushUndo(habitId, date, false, 0);
+  const checkIn: CheckIn = {
+    habitId, date, completed: true, count: 1,
+    checkedAt: new Date().toISOString(),
+    subIds: [subId],
+    ...(subs.length > 1 ? { partial: true } : {}),
+  };
+  data.checkIns.push(checkIn);
+  notify();
+  return checkIn;
+}
+
+/** Full CheckIn records for one habit + month (drives partial + sub grids). */
+export function getMonthCheckInRecords(habitId: string, year: number, month: number): Map<number, CheckIn> {
+  const out = new Map<number, CheckIn>();
+  const prefix = `${year}-${String(month + 1).padStart(2, '0')}-`;
+  for (const c of data.checkIns) {
+    if (c.habitId !== habitId || !c.date.startsWith(prefix)) continue;
+    const day = parseInt(c.date.slice(8, 10), 10);
+    if (Number.isFinite(day)) out.set(day, c);
+  }
+  return out;
+}
+
+/** Distinct "doux" count: partial-validation days for a habit (any window). */
+export function countPartialDays(habitId: string, checkIns: CheckIn[] = data.checkIns): number {
+  let n = 0;
+  for (const c of checkIns) {
+    if (c.habitId === habitId && isPartialCheckIn(c)) n++;
+  }
+  return n;
 }
 
 export function archiveHabit(id: string): void {
@@ -1937,9 +2723,62 @@ export function unarchiveHabit(id: string): void {
   updateHabit(id, { archived: false });
 }
 
+/** Ghost thresholds: dead this long + at least this old → auto-archived. */
+export const GHOST_MISSED_DAYS = 45;
+export const GHOST_MIN_AGE_DAYS = 60;
+
+/**
+ * Auto-archive dead habits (restorable in 1 click via Archives).
+ * Conservative by design: skips habits with an active challenge, habits
+ * younger than 60 days, habits without createdAt, and never leaves zero
+ * active habits. Runs at most once per day (preference-stamped).
+ */
+export function autoArchiveGhosts(asOf?: Date): { id: string; name: string }[] {
+  const today = asOf ?? new Date();
+  try {
+    if (getPreferences().autoArchiveGhosts === false) return [];
+    const stamp = toLocalDateKey(today);
+    if (getPreferences().lastAutoArchiveDay === stamp) return [];
+    updatePreferences({ lastAutoArchiveDay: stamp });
+  } catch {
+    return [];
+  }
+  const challenged = new Set(getActiveChallenges().map((c) => c.habitId));
+  const candidates = data.habits.filter((h) => {
+    if (h.archived || challenged.has(h.id)) return false;
+    if (!h.createdAt) return false;
+    const ageDays = Math.floor((today.getTime() - new Date(h.createdAt).getTime()) / 86400000);
+    if (!(ageDays >= GHOST_MIN_AGE_DAYS)) return false;
+    try {
+      return computeMissedStreak(h, today) >= GHOST_MISSED_DAYS;
+    } catch {
+      return false;
+    }
+  });
+  // Never leave zero active habits: keep the newest candidate standing.
+  const activeCount = data.habits.filter((h) => !h.archived).length;
+  const toArchive = activeCount - candidates.length < 1 && candidates.length > 0
+    ? candidates.slice(0, Math.max(0, candidates.length - 1))
+    : candidates;
+  const done: { id: string; name: string }[] = [];
+  for (const h of toArchive) {
+    archiveHabit(h.id);
+    done.push({ id: h.id, name: h.name });
+  }
+  return done;
+}
+
 export function deleteHabit(id: string): void {
   // Clear any habits that reference this one as their stack parent BEFORE removal.
   clearDanglingStackParentsInPlace(data.habits, id);
+  // Drop success-predictor references to this habit or its sub-habits.
+  const removed = data.habits.find((h) => h.id === id);
+  const removedIds = new Set<string>([id, ...(removed?.subHabits ?? []).map((s) => s.id)]);
+  for (const h of data.habits) {
+    if (!h.successPredictors?.some((pid) => removedIds.has(pid))) continue;
+    const next = h.successPredictors.filter((pid) => !removedIds.has(pid));
+    h.successPredictors = next.length > 0 ? next : undefined;
+  }
   data.habits = data.habits.filter((h) => h.id !== id);
   data.checkIns = data.checkIns.filter((c) => c.habitId !== id);
   data.notes = data.notes.filter((n) => n.habitId !== id);
@@ -2043,6 +2882,9 @@ export function toggleCheckIn(habitId: string, date: string): CheckIn {
   if (existing) {
     pushUndo(habitId, date, existing.completed);
     existing.completed = !existing.completed;
+    // A direct parent toggle always resolves to FULL or cleared — never doux.
+    existing.subIds = undefined;
+    existing.partial = undefined;
     if (!existing.completed) existing.count = 0;
     else {
       if (!existing.count) existing.count = 1;
@@ -2066,6 +2908,9 @@ export function incrementCheckInCount(habitId: string, date: string): CheckIn {
     pushUndo(habitId, date, existing.completed, current);
     existing.count = current + 1;
     existing.completed = true;
+    // Direct parent action = FULL validation (clears any doux sub-state).
+    existing.subIds = undefined;
+    existing.partial = undefined;
     if (!existing.checkedAt) existing.checkedAt = new Date().toISOString();
     notify();
     return existing;
@@ -2085,6 +2930,8 @@ export function resetCheckInCount(habitId: string, date: string): void {
     pushUndo(habitId, date, existing.completed, current);
     existing.count = 0;
     existing.completed = false;
+    existing.subIds = undefined;
+    existing.partial = undefined;
     notify();
   }
 }
@@ -2098,6 +2945,8 @@ export function decrementCheckInCount(habitId: string, date: string): void {
   if (current <= 1) {
     existing.count = 0;
     existing.completed = false;
+    existing.subIds = undefined;
+    existing.partial = undefined;
   } else {
     existing.count = current - 1;
     existing.completed = true;
@@ -2254,7 +3103,7 @@ export function addJournalEntry(
   content: string,
   personality: JournalPersonality,
   response: string,
-  links?: { projectIds?: string[]; protocolIds?: string[]; habitIds?: string[] },
+  links?: { projectIds?: string[]; habitIds?: string[] },
   opts?: { local?: boolean },
 ): JournalEntry {
   const entry: JournalEntry = {
@@ -2266,7 +3115,6 @@ export function addJournalEntry(
   };
   if (links) {
     if (links.projectIds?.length) entry.projectIds = links.projectIds;
-    if (links.protocolIds?.length) entry.protocolIds = links.protocolIds;
     if (links.habitIds?.length) entry.habitIds = links.habitIds;
   }
   if (opts?.local) entry.local = true;
@@ -2275,15 +3123,14 @@ export function addJournalEntry(
   return entry;
 }
 
-/** Update the project / protocol / habit links attached to a journal entry. */
+/** Update the project / habit links attached to a journal entry. */
 export function updateJournalEntryLinks(
   id: string,
-  links: { projectIds?: string[]; protocolIds?: string[]; habitIds?: string[] },
+  links: { projectIds?: string[]; habitIds?: string[] },
 ): void {
   const entry = data.journalEntries.find((e) => e.id === id);
   if (!entry) return;
   if (links.projectIds) entry.projectIds = links.projectIds.length > 0 ? links.projectIds : undefined;
-  if (links.protocolIds) entry.protocolIds = links.protocolIds.length > 0 ? links.protocolIds : undefined;
   if (links.habitIds) entry.habitIds = links.habitIds.length > 0 ? links.habitIds : undefined;
   notify();
 }
@@ -2306,9 +3153,9 @@ export function deleteJournalEntry(id: string): void {
 }
 
 // --- Journal threads (v0.5.2): a question opens a persistent discussion ---
-// Clicking a "rien à écrire" prompt (or a psycho track question) starts a
-// thread. Every subsequent journal entry made from that thread is tagged with
-// its threadId, so the conversation is stored as data and can be reopened.
+// Clicking a "rien à écrire" prompt starts a thread. Every subsequent journal
+// entry made from that thread is tagged with its threadId, so the conversation
+// is stored as data and can be reopened.
 export function getJournalThreads(): JournalThread[] {
   return [...(data.journalThreads ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
@@ -2317,12 +3164,10 @@ export function getJournalThread(id: string): JournalThread | undefined {
   return (data.journalThreads ?? []).find((t) => t.id === id);
 }
 
-export function startJournalThread(opts: { question: string; patternId?: string; step?: number; emoji?: string }): JournalThread {
+export function startJournalThread(opts: { question: string; emoji?: string }): JournalThread {
   const thread: JournalThread = {
     id: crypto.randomUUID(),
     question: opts.question,
-    patternId: opts.patternId,
-    step: opts.step,
     emoji: opts.emoji,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -2349,22 +3194,6 @@ export function tagJournalEntryThread(entryId: string, threadId: string | undefi
     const thread = data.journalThreads.find((t) => t.id === threadId);
     if (thread) thread.updatedAt = new Date().toISOString();
   }
-  notify();
-}
-
-// --- Psychoanalysis history (v0.6.4): the chat is persisted, not volatile ---
-export function getPsychoHistory(): PsychoMessage[] {
-  return [...(data.psychoHistory ?? [])].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-}
-
-export function appendPsychoMessage(msg: Omit<PsychoMessage, 'createdAt'>): void {
-  if (!data.psychoHistory) data.psychoHistory = [];
-  data.psychoHistory.push({ ...msg, createdAt: new Date().toISOString() });
-  notify();
-}
-
-export function clearPsychoHistory(): void {
-  if (data.psychoHistory) data.psychoHistory = [];
   notify();
 }
 
@@ -2607,16 +3436,7 @@ export function deleteLever(id: string): void {
   notify();
 }
 
-// --- Pattern progress (v0.5.2): progressive healing of psychoanalysis patterns ---
-export function getPatternTracks(): PatternTrack[] {
-  return [...(data.patternTracks ?? [])];
-}
-
-export function replacePatternTracks(tracks: PatternTrack[]): void {
-  data.patternTracks = tracks;
-  notify();
-}
-
+// --- Import helpers ---
 interface ImportedHabit {
   id: string;
   name: string;
@@ -2626,12 +3446,20 @@ interface ImportedHabit {
   chaosDimension?: string;
   chaosImpact?: number;
   chaosThresholdDays?: number;
+  chaosPerWeek?: number;
   focusMonth?: string;
   category?: string;
   multiClick?: boolean;
   stackParent?: string;
   stackWhen?: 'before' | 'after' | 'with';
   why?: string[];
+  subHabits?: SubHabit[];
+  ifThen?: IfThenPlan[];
+  contextCue?: string;
+  woop?: WoopPlan;
+  intent?: 'do' | 'avoid';
+  goalUnit?: 'days' | 'executions';
+  successPredictors?: string[];
 }
 
 interface ImportedCheckIn {
@@ -2641,6 +3469,11 @@ interface ImportedCheckIn {
   count?: number;
   note?: string;
   notes?: string[];
+  subIds?: string[];
+  partial?: boolean;
+  checkedAt?: string;
+  projectId?: string;
+  taskId?: string;
 }
 
 interface ImportedNote {
@@ -2665,6 +3498,10 @@ export interface ImportMergeResult {
   mantrasRestored: number;
   chaosDimensionsRestored: number;
   leversImported: number;
+  routinesRestored: number;
+  emotionsRestored: number;
+  journalRestored: number;
+  miscRestored: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -2691,7 +3528,7 @@ function isValidDateKey(date: string): boolean {
   return parsed.getFullYear() === year && parsed.getMonth() === month - 1 && parsed.getDate() === day;
 }
 
-function readArray(raw: unknown, key: 'habits' | 'checkIns' | 'notes' | 'skills'): unknown[] {
+function readArray(raw: unknown, key: 'habits' | 'checkIns' | 'notes' | 'skills' | 'routines'): unknown[] {
   if (!isRecord(raw)) return [];
   const value = raw[key];
   return Array.isArray(value) ? value : [];
@@ -2701,16 +3538,22 @@ function parseImportedHabit(raw: unknown): ImportedHabit | null {
   if (!isRecord(raw) || typeof raw.id !== 'string' || typeof raw.name !== 'string') return null;
   const name = raw.name.trim();
   if (!name) return null;
-  // Clamp chaos fields on import to prevent poison data
+  // Clamp chaos fields on import to prevent poison data. The per-zone `cause`
+  // ("why this habit destabilises this dimension") MUST survive the import —
+  // dropping it on reinstall deletes user meaning (Gym/selfesteem incident).
   const links = Array.isArray(raw.chaosLinks)
     ? (raw.chaosLinks as unknown[])
         .filter((l): l is Record<string, unknown> => !!l && typeof l === 'object')
-        .map((l) => ({
-          dimension: typeof l.dimension === 'string' ? l.dimension : '',
-          impact: typeof l.impact === 'number' && Number.isFinite(l.impact)
-            ? Math.max(0, Math.min(100, Math.round(l.impact)))
-            : 0,
-        }))
+        .map((l) => {
+          const cause = typeof l.cause === 'string' ? l.cause.trim() : '';
+          return {
+            dimension: typeof l.dimension === 'string' ? l.dimension : '',
+            impact: typeof l.impact === 'number' && Number.isFinite(l.impact)
+              ? Math.max(0, Math.min(100, Math.round(l.impact)))
+              : 0,
+            ...(cause ? { cause } : {}),
+          };
+        })
         .filter((l) => l.dimension.length > 0 && l.impact > 0)
     : [];
   const dim = typeof raw.chaosDimension === 'string' && raw.chaosDimension.length > 0
@@ -2719,6 +3562,8 @@ function parseImportedHabit(raw: unknown): ImportedHabit | null {
     ? Math.max(0, Math.min(100, raw.chaosImpact)) : undefined;
   const threshold = typeof raw.chaosThresholdDays === 'number' && Number.isFinite(raw.chaosThresholdDays)
     ? Math.max(1, Math.min(90, Math.floor(raw.chaosThresholdDays))) : undefined;
+  const perWeek = typeof raw.chaosPerWeek === 'number' && Number.isFinite(raw.chaosPerWeek)
+    ? Math.max(1, Math.min(7, Math.round(raw.chaosPerWeek))) : undefined;
   return {
     id: raw.id,
     name,
@@ -2728,12 +3573,25 @@ function parseImportedHabit(raw: unknown): ImportedHabit | null {
     chaosDimension: links.length > 0 ? undefined : dim,
     chaosImpact: links.length > 0 ? undefined : impact,
     chaosThresholdDays: threshold,
+    chaosPerWeek: perWeek,
     focusMonth: typeof raw.focusMonth === 'string' && /^\d{4}-\d{2}$/.test(raw.focusMonth) ? raw.focusMonth : undefined,
     category: typeof raw.category === 'string' && raw.category.length > 0 ? raw.category : undefined,
     multiClick: typeof raw.multiClick === 'boolean' ? raw.multiClick : undefined,
     stackParent: typeof raw.stackParent === 'string' ? raw.stackParent : undefined,
     stackWhen: (raw.stackWhen === 'before' || raw.stackWhen === 'after' || raw.stackWhen === 'with') ? raw.stackWhen : undefined,
     why: Array.isArray(raw.why) ? (raw.why as unknown[]).filter((w): w is string => typeof w === 'string' && w.trim().length > 0).slice(0, 5) : undefined,
+    subHabits: cleanSubHabitList(raw.subHabits),
+    ifThen: cleanIfThenList(raw.ifThen),
+    contextCue: cleanContextCue(raw.contextCue),
+    woop: cleanWoop(raw.woop),
+    intent: raw.intent === 'do' || raw.intent === 'avoid' ? raw.intent : undefined,
+    goalUnit: raw.goalUnit === 'days' || raw.goalUnit === 'executions' ? raw.goalUnit : undefined,
+    successPredictors: Array.isArray(raw.successPredictors)
+      ? (raw.successPredictors as unknown[])
+          .filter((id): id is string => typeof id === 'string')
+          .map((id) => id.trim())
+          .filter(Boolean)
+      : undefined,
   };
 }
 
@@ -2741,6 +3599,9 @@ function parseImportedCheckIn(raw: unknown): ImportedCheckIn | null {
   if (!isRecord(raw)) return null;
   if (typeof raw.habitId !== 'string' || typeof raw.date !== 'string') return null;
   if (!isValidDateKey(raw.date)) return null;
+  const checkedAt = typeof raw.checkedAt === 'string' && raw.checkedAt.length > 0 ? raw.checkedAt : undefined;
+  const projectId = typeof raw.projectId === 'string' && raw.projectId.length > 0 ? raw.projectId : undefined;
+  const taskId = typeof raw.taskId === 'string' && raw.taskId.length > 0 ? raw.taskId : undefined;
   return {
     habitId: raw.habitId,
     date: raw.date,
@@ -2750,6 +3611,13 @@ function parseImportedCheckIn(raw: unknown): ImportedCheckIn | null {
     notes: Array.isArray(raw.notes)
       ? (raw.notes as unknown[]).filter((n: unknown): n is string => typeof n === 'string' && n.trim().length > 0).map((n: string) => n.trim())
       : (typeof raw.note === 'string' && raw.note.trim() ? [raw.note.trim()] : undefined),
+    subIds: Array.isArray(raw.subIds)
+      ? (raw.subIds as unknown[]).filter((s: unknown): s is string => typeof s === 'string' && s.length > 0)
+      : undefined,
+    partial: raw.partial === true ? true : undefined,
+    checkedAt,
+    projectId,
+    taskId,
   };
 }
 
@@ -2785,12 +3653,19 @@ function createImportedHabit(source: ImportedHabit): Habit {
     ...(source.chaosDimension ? { chaosDimension: source.chaosDimension } : {}),
     ...(source.chaosImpact !== undefined ? { chaosImpact: source.chaosImpact } : {}),
     ...(source.chaosThresholdDays !== undefined ? { chaosThresholdDays: source.chaosThresholdDays } : {}),
+    ...(source.chaosPerWeek !== undefined ? { chaosPerWeek: source.chaosPerWeek } : {}),
     ...(source.focusMonth ? { focusMonth: source.focusMonth } : {}),
     ...(source.category ? { category: source.category } : {}),
     ...(source.multiClick !== undefined ? { multiClick: source.multiClick } : {}),
     ...(source.stackParent ? { stackParent: source.stackParent } : {}),
     ...(source.stackWhen ? { stackWhen: source.stackWhen } : {}),
     ...(source.why && source.why.length > 0 ? { why: source.why } : {}),
+    ...(source.subHabits && source.subHabits.length > 0 ? { subHabits: source.subHabits } : {}),
+    ...(source.ifThen && source.ifThen.length > 0 ? { ifThen: source.ifThen } : {}),
+    ...(source.contextCue ? { contextCue: source.contextCue } : {}),
+    ...(source.woop ? { woop: source.woop } : {}),
+    ...(source.intent ? { intent: source.intent } : {}),
+    ...(source.goalUnit ? { goalUnit: source.goalUnit } : {}),
   };
 }
 
@@ -2812,12 +3687,24 @@ function applyImportedHabitMetadata(target: Habit, source: ImportedHabit): boole
     target.chaosDimension = source.chaosDimension;
     changed = true;
   }
+  if (!target.contextCue && source.contextCue) {
+    target.contextCue = source.contextCue;
+    changed = true;
+  }
+  if (!target.woop && source.woop) {
+    target.woop = source.woop;
+    changed = true;
+  }
   if (target.chaosImpact === undefined && source.chaosImpact !== undefined) {
     target.chaosImpact = source.chaosImpact;
     changed = true;
   }
   if (target.chaosThresholdDays === undefined && source.chaosThresholdDays !== undefined) {
     target.chaosThresholdDays = source.chaosThresholdDays;
+    changed = true;
+  }
+  if (target.chaosPerWeek === undefined && source.chaosPerWeek !== undefined) {
+    target.chaosPerWeek = source.chaosPerWeek;
     changed = true;
   }
   // v0.3.2: preserve user-facing metadata that was previously lost on import
@@ -2845,6 +3732,35 @@ function applyImportedHabitMetadata(target: Habit, source: ImportedHabit): boole
     target.why = source.why;
     changed = true;
   }
+  // Gap-fill per-zone causes: a matched habit keeps its own links, but a
+  // missing `cause` is restored from the import instead of staying blank.
+  // (Reinstall-restore used to strip every cause note — never again.)
+  if (source.chaosLinks && source.chaosLinks.length > 0 && target.chaosLinks && target.chaosLinks.length > 0) {
+    for (const s of source.chaosLinks) {
+      if (!s.cause) continue;
+      const t = target.chaosLinks.find((l) => l.dimension === s.dimension);
+      if (t && !t.cause) {
+        t.cause = s.cause;
+        changed = true;
+      }
+    }
+  }
+  if ((!target.subHabits || target.subHabits.length === 0) && source.subHabits && source.subHabits.length > 0) {
+    target.subHabits = source.subHabits;
+    changed = true;
+  }
+  if ((!target.ifThen || target.ifThen.length === 0) && source.ifThen && source.ifThen.length > 0) {
+    target.ifThen = source.ifThen;
+    changed = true;
+  }
+  if (!target.intent && source.intent) {
+    target.intent = source.intent;
+    changed = true;
+  }
+  if (target.goalUnit === undefined && source.goalUnit !== undefined) {
+    target.goalUnit = source.goalUnit;
+    changed = true;
+  }
   return changed;
 }
 
@@ -2863,6 +3779,10 @@ export function mergeImportedData(raw: unknown): ImportMergeResult {
     mantrasRestored: 0,
     chaosDimensionsRestored: 0,
     leversImported: 0,
+    routinesRestored: 0,
+    emotionsRestored: 0,
+    journalRestored: 0,
+    miscRestored: 0,
   };
   const idMap = new Map<string, string>();
   const habitsByName = new Map(data.habits.map((habit) => [normalizeHabitName(habit.name), habit]));
@@ -2902,6 +3822,25 @@ export function mergeImportedData(raw: unknown): ImportMergeResult {
     result.habitsMapped++;
   }
 
+  // Remap success-predictor references through idMap (predicted habit ids may
+  // change on import; sub-habit ids are preserved as-is).
+  for (const rawHabit of readArray(raw, 'habits')) {
+    const imported = parseImportedHabit(rawHabit);
+    if (!imported || !imported.successPredictors || imported.successPredictors.length === 0) continue;
+    const targetId = idMap.get(imported.id);
+    const target = targetId ? data.habits.find((h) => h.id === targetId) : undefined;
+    if (!target || (target.successPredictors && target.successPredictors.length > 0)) continue;
+    const mapped = Array.from(new Set(
+      imported.successPredictors
+        .map((id) => idMap.get(id) ?? id)
+        .filter((id) => id !== target.id),
+    )).slice(0, 5);
+    if (mapped.length > 0) {
+      target.successPredictors = mapped;
+      metadataChanged = true;
+    }
+  }
+
   for (const rawCheckIn of readArray(raw, 'checkIns')) {
     const imported = parseImportedCheckIn(rawCheckIn);
     const habitId = imported ? idMap.get(imported.habitId) : undefined;
@@ -2911,6 +3850,16 @@ export function mergeImportedData(raw: unknown): ImportMergeResult {
     }
 
     const existing = getCheckIn(habitId, imported.date);
+    // Sub-state of the TARGET habit (limits which imported subIds are valid).
+    const targetHabit = data.habits.find((h) => h.id === habitId);
+    const totalSubs = targetHabit?.subHabits?.length ?? 0;
+    const adoptSubState = (): { subIds?: string[]; partial?: boolean } | null => {
+      if (!imported.subIds || imported.subIds.length === 0) return null;
+      const known = new Set((targetHabit?.subHabits ?? []).map((s) => s.id));
+      const filtered = imported.subIds.filter((id) => known.size === 0 || known.has(id));
+      if (filtered.length === 0) return null;
+      return normalizeSubState(filtered, totalSubs, imported.completed);
+    };
     if (!existing) {
       data.checkIns.push({
         habitId,
@@ -2918,6 +3867,10 @@ export function mergeImportedData(raw: unknown): ImportMergeResult {
         completed: imported.completed ?? false,
         count: imported.count,
         notes: imported.notes,
+        ...adoptSubState(),
+        ...(imported.checkedAt ? { checkedAt: imported.checkedAt } : {}),
+        ...(imported.projectId ? { projectId: imported.projectId } : {}),
+        ...(imported.taskId ? { taskId: imported.taskId } : {}),
       });
       result.checkInsRestored++;
     } else {
@@ -2937,6 +3890,27 @@ export function mergeImportedData(raw: unknown): ImportMergeResult {
         }
         restored = true;
       }
+      // Gap-fill doux state + provenance: never overwrite a fuller record.
+      if (existing.subIds === undefined) {
+        const adopted = adoptSubState();
+        if (adopted?.subIds) {
+          existing.subIds = adopted.subIds;
+          existing.partial = adopted.partial;
+          restored = true;
+        }
+      }
+      if (!existing.checkedAt && imported.checkedAt) {
+        existing.checkedAt = imported.checkedAt;
+        restored = true;
+      }
+      if (!existing.projectId && imported.projectId) {
+        existing.projectId = imported.projectId;
+        restored = true;
+      }
+      if (!existing.taskId && imported.taskId) {
+        existing.taskId = imported.taskId;
+        restored = true;
+      }
       if (restored) result.checkInsRestored++;
     }
   }
@@ -2952,6 +3926,58 @@ export function mergeImportedData(raw: unknown): ImportMergeResult {
       ...(imported.achievementCategory ? { achievementCategory: imported.achievementCategory } : {}),
     });
     result.notesCreated++;
+  }
+
+  // Routines (incl. depression protocol + step progress): match by id, create
+  // when missing, otherwise gap-fill steps (by step id) and union done ids.
+  // Routines used to vanish on reinstall-restore — never again.
+  for (const rawRoutine of readArray(raw, 'routines')) {
+    if (!isRecord(rawRoutine)) continue;
+    const r = rawRoutine as Record<string, unknown>;
+    if (typeof r.id !== 'string' || !r.id) continue;
+    if (typeof r.triggerId !== 'string' || !r.triggerId) continue;
+    if (typeof r.name !== 'string' || !r.name) continue;
+    if (!Array.isArray(r.steps)) continue;
+    const target = (data.routines ?? []).find((x) => x.id === r.id);
+    if (!target) {
+      const cleaned = sanitizeRoutines([rawRoutine]);
+      if (cleaned.length > 0) {
+        data.routines = [...(data.routines ?? []), ...cleaned];
+        result.routinesRestored++;
+      }
+      continue;
+    }
+    // Gap-fill steps missing locally (matched by step id).
+    const localIds = new Set(target.steps.map((s) => s.id));
+    const cleaned = sanitizeRoutines([{ ...r, steps: r.steps }]);
+    const incoming = cleaned.length > 0 ? cleaned[0].steps : [];
+    let touched = false;
+    for (const s of incoming) {
+      if (!localIds.has(s.id)) {
+        target.steps.push(s);
+        touched = true;
+      }
+    }
+    if (touched) target.steps.sort((a, b) => a.order - b.order);
+    // Union done-step ids (both sides may have advanced independently).
+    const pr = r.progress && typeof r.progress === 'object' && !Array.isArray(r.progress)
+      ? (r.progress as Record<string, unknown>) : null;
+    const incomingDone = Array.isArray(pr?.doneStepIds)
+      ? (pr!.doneStepIds as unknown[]).filter((id): id is string => typeof id === 'string') : [];
+    if (incomingDone.length > 0) {
+      const known = new Set(target.steps.map((s) => s.id));
+      const union = new Set([...(target.progress?.doneStepIds ?? []), ...incomingDone.filter((id) => known.has(id))]);
+      const before = target.progress?.doneStepIds.length ?? 0;
+      if (union.size > before) {
+        target.progress = { doneStepIds: [...union], updatedAt: new Date().toISOString() };
+        touched = true;
+      }
+    }
+    if (!target.kind && typeof r.kind === 'string' && r.kind) {
+      target.kind = r.kind.slice(0, 40);
+      touched = true;
+    }
+    if (touched) result.routinesRestored++;
   }
 
   let skillsMerged = 0;
@@ -3186,6 +4212,10 @@ export function mergeImportedData(raw: unknown): ImportMergeResult {
   // Merge imported dims with defaults so newer dimensions (e.g. 'energy')
   // appear even when the imported backup was written by an older version.
   data.chaosDimensions = mergeChaosDimensions(data.chaosDimensions ?? []);
+  // Les backups anciens contiennent des doublons de label (ids régénérés) : on nettoie.
+  for (const dim of data.chaosDimensions) {
+    dim.triggers = dedupeChaosTriggers(dim.triggers ?? []);
+  }
 
   // --- v0.3.3: Import achievement categories (merge with defaults) ---
   const rawAchievementCats = Array.isArray((raw as Record<string, unknown>).achievementCategories)
@@ -3287,6 +4317,190 @@ export function mergeImportedData(raw: unknown): ImportMergeResult {
     });
   }
 
+  // --- Reinstall gap fix: import emotional events + checks + journal entries.
+  // mergeImportedData historically skipped these types entirely, so every
+  // reinstall wiped them from the live store (only the file-backfill rescued
+  // emotions, and nothing rescued the journal). Append-if-missing by id.
+  let emotionsRestored = 0;
+  if (!data.emotionalEvents) data.emotionalEvents = [];
+  if (!data.emotionalChecks) data.emotionalChecks = [];
+  for (const ev of sanitizeEmotionalEvents((raw as Record<string, unknown>).emotionalEvents)) {
+    if (data.emotionalEvents.some((x) => x.id === ev.id)) continue;
+    data.emotionalEvents.push(ev);
+    emotionsRestored++;
+  }
+  for (const c of sanitizeEmotionalChecks((raw as Record<string, unknown>).emotionalChecks)) {
+    if (data.emotionalChecks.some((x) => x.id === c.id)) continue;
+    data.emotionalChecks.push(c);
+    emotionsRestored++;
+  }
+  result.emotionsRestored = emotionsRestored;
+  let journalRestored = 0;
+  if (!data.journalEntries) data.journalEntries = [];
+  {
+    const rawJournal = (raw as Record<string, unknown>).journalEntries;
+    if (Array.isArray(rawJournal)) {
+      for (const x of rawJournal) {
+        if (!x || typeof x !== 'object') continue;
+        const j = x as Record<string, unknown>;
+        if (typeof j.id !== 'string' || !j.id) continue;
+        if (typeof j.content !== 'string') continue;
+        if (typeof j.personality !== 'string') continue;
+        if (data.journalEntries.some((e) => e.id === j.id)) continue;
+        const strArr = (v: unknown): string[] | undefined =>
+          Array.isArray(v) ? (v as unknown[]).filter((h): h is string => typeof h === 'string') : undefined;
+        data.journalEntries.push({
+          id: j.id,
+          content: j.content,
+          personality: j.personality as JournalEntry['personality'],
+          response: typeof j.response === 'string' ? j.response : '',
+          createdAt: typeof j.createdAt === 'string' ? j.createdAt : new Date().toISOString(),
+          habitIds: strArr(j.habitIds),
+          projectIds: strArr(j.projectIds),
+          threadId: typeof j.threadId === 'string' ? j.threadId : undefined,
+          local: j.local === true ? true : undefined,
+        });
+        journalRestored++;
+      }
+    }
+  }
+  result.journalRestored = journalRestored;
+
+  // --- Complete the merge: every remaining collection type, append-if-missing.
+  // Historically mergeImportedData only covered habits + a few satellites, so
+  // each reinstall silently dropped projects, missions, reflections, depressions,
+  // etc. from the live store. This block closes
+  // the gap generically: validated entries, matched by stable id (or natural
+  // key), never overwritten, never dropped when valid.
+  let miscRestored = 0;
+  {
+    const R = raw as Record<string, unknown>;
+    const arrOf = (k: string): unknown[] => (Array.isArray(R[k]) ? (R[k] as unknown[]) : []);
+    // depressions: same 0-100 date-map shape as energies.
+    if (!data.depressions) data.depressions = {};
+    for (const [date, v] of Object.entries(R.depressions && typeof R.depressions === 'object' && !Array.isArray(R.depressions) ? (R.depressions as Record<string, unknown>) : {})) {
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 100) continue;
+      if (!isValidDateKey(date) || data.depressions[date] !== undefined) continue;
+      data.depressions[date] = Math.round(v);
+      miscRestored++;
+    }
+    // projects / missions / journalThreads: sanitized, append-if-missing by id.
+    const idLists: [string, (x: unknown) => { id: string }[]][] = [
+      ['projects', (x) => sanitizeProjects([x]) as { id: string }[]],
+      ['missions', (x) => sanitizeMissions([x]) as { id: string }[]],
+      ['journalThreads', (x) => (Array.isArray([x]) ? [x] : []).filter((t: unknown) => t && typeof t === 'object' && 'id' in (t as object) && 'question' in (t as object)) as { id: string }[]],
+    ];
+    for (const [key, cleanOne] of idLists) {
+      const cur = (data as unknown as Record<string, { id: string }[] | undefined>)[key] ?? [];
+      const have = new Set(cur.map((e) => e.id));
+      let wrote = false;
+      for (const x of arrOf(key)) {
+        let cleaned: { id: string }[];
+        try { cleaned = cleanOne(x); } catch { continue; }
+        for (const e of cleaned) {
+          if (!e.id || have.has(e.id)) continue;
+          // Remap habit references through idMap where the shape carries them.
+          const rec = e as unknown as Record<string, unknown>;
+          if (Array.isArray(rec.habitIds)) {
+            rec.habitIds = (rec.habitIds as unknown[])
+              .map((hid) => (typeof hid === 'string' ? (idMap.get(hid) ?? hid) : hid))
+              .filter((hid): hid is string => typeof hid === 'string');
+          }
+          cur.push(e);
+          have.add(e.id);
+          miscRestored++;
+          wrote = true;
+        }
+      }
+      if (wrote) (data as unknown as Record<string, unknown>)[key] = cur;
+    }
+    // reflections: dedupe by id, fallback to dedupeKey.
+    if (!data.reflections) data.reflections = [];
+    for (const x of arrOf('reflections')) {
+      if (!x || typeof x !== 'object') continue;
+      const r = x as Record<string, unknown>;
+      if (typeof r.kind !== 'string' || typeof r.question !== 'string' || typeof r.dedupeKey !== 'string') continue;
+      if (typeof r.id === 'string' && r.id && data.reflections.some((e) => e.id === r.id)) continue;
+      if (data.reflections.some((e) => e.dedupeKey === r.dedupeKey)) continue;
+      data.reflections.push({
+        id: typeof r.id === 'string' && r.id ? r.id : crypto.randomUUID(),
+        kind: r.kind as ReflectionEntry['kind'],
+        title: typeof r.title === 'string' ? r.title : '',
+        question: r.question,
+        context: typeof r.context === 'string' ? r.context : '',
+        habitIds: Array.isArray(r.habitIds) ? (r.habitIds as unknown[]).filter((h): h is string => typeof h === 'string') : [],
+        dedupeKey: r.dedupeKey,
+        createdAt: typeof r.createdAt === 'string' ? r.createdAt : new Date().toISOString(),
+        status: r.status === 'answered' ? 'answered' : 'open',
+        answer: typeof r.answer === 'string' ? r.answer : undefined,
+        snoozedUntil: typeof r.snoozedUntil === 'string' ? r.snoozedUntil : undefined,
+        timesAsked: typeof r.timesAsked === 'number' && Number.isFinite(r.timesAsked) ? Math.max(0, Math.floor(r.timesAsked)) : undefined,
+        lastAskedAt: typeof r.lastAskedAt === 'string' ? r.lastAskedAt : undefined,
+      });
+      miscRestored++;
+    }
+    // dismissedRecs: plain string union.
+    {
+      const have = new Set(data.dismissedRecs ?? []);
+      for (const x of arrOf('dismissedRecs')) {
+        if (typeof x !== 'string' || !x || have.has(x)) continue;
+        have.add(x);
+        miscRestored++;
+      }
+      data.dismissedRecs = [...have];
+    }
+    // chaosBoosts / chaosEvents / chaosEventMemory / privateChecks:
+    // append-if-missing by id so a backup restore never loses Chaos memory.
+    // Boosts are one-shot relief actions: if the backup knows a completion date
+    // that the live store lacks, gap-fill it (never undo a live completion).
+    if (!Array.isArray(data.chaosBoosts)) data.chaosBoosts = [];
+    {
+      const byId = new Map(data.chaosBoosts.map((b) => [b.id, b]));
+      for (const b of sanitizeChaosBoosts(R.chaosBoosts)) {
+        const cur = byId.get(b.id);
+        if (!cur) {
+          data.chaosBoosts.push(b);
+          byId.set(b.id, b);
+          miscRestored++;
+        } else if (!cur.doneAt && b.doneAt) {
+          cur.doneAt = b.doneAt;
+          miscRestored++;
+        }
+      }
+    }
+    if (!Array.isArray(data.chaosEvents)) data.chaosEvents = [];
+    {
+      const have = new Set(data.chaosEvents.map((e) => e.id));
+      for (const e of sanitizeChaosEvents(R.chaosEvents)) {
+        if (have.has(e.id)) continue;
+        data.chaosEvents.push(e);
+        have.add(e.id);
+        miscRestored++;
+      }
+    }
+    if (!Array.isArray(data.chaosEventMemory)) data.chaosEventMemory = [];
+    {
+      const have = new Set(data.chaosEventMemory.map((m) => m.id));
+      for (const m of sanitizeChaosEventMemory(R.chaosEventMemory, data.chaosEvents)) {
+        if (have.has(m.id)) continue;
+        data.chaosEventMemory.push(m);
+        have.add(m.id);
+        miscRestored++;
+      }
+    }
+    if (!Array.isArray(data.privateChecks)) data.privateChecks = [];
+    {
+      const have = new Set(data.privateChecks.map((c) => c.id));
+      for (const c of sanitizePrivateChecks(R.privateChecks)) {
+        if (have.has(c.id)) continue;
+        data.privateChecks.push(c);
+        have.add(c.id);
+        miscRestored++;
+      }
+    }
+  }
+  result.miscRestored = miscRestored;
+
   // --- v0.5.0: Import levers (no habit references → no id remapping) ---
   if (!data.levers) data.levers = [];
   const rawLevers = Array.isArray((raw as Record<string, unknown>).levers)
@@ -3323,13 +4537,17 @@ export function mergeImportedData(raw: unknown): ImportMergeResult {
       defaultCounterHabits: Array.isArray(ct.defaultCounterHabits)
         ? (ct.defaultCounterHabits as string[]).map(hid => idMap.get(hid) ?? hid).filter(Boolean)
         : undefined,
+      sosSteps: Array.isArray(ct.sosSteps)
+        ? (ct.sosSteps as unknown[]).filter((s): s is string => typeof s === 'string').map(s => s.trim().slice(0, 80)).filter(Boolean).slice(0, 5)
+        : undefined,
       createdAt: typeof ct.createdAt === 'string' ? ct.createdAt : new Date().toISOString(),
     });
   }
 
   const totalRestored = result.habitsCreated + result.checkInsRestored + result.notesCreated
     + skillsMerged + capacitiesImported + ratingsImported
-    + moodsRestored + energiesRestored + concentrationsRestored + experimentsRestored + urgesRestored + mantrasRestored + chaosDimensionsRestored;
+    + moodsRestored + energiesRestored + concentrationsRestored + experimentsRestored + urgesRestored + mantrasRestored + chaosDimensionsRestored
+    + emotionsRestored + journalRestored + result.routinesRestored + result.miscRestored;
   if (metadataChanged || totalRestored > 0) {
     notify();
   }
@@ -3407,8 +4625,10 @@ export function addMantra(text: string, domain: string): Mantra {
     createdAt: new Date().toISOString(),
     isDefault: false,
   };
-  if (!data.mantras) data.mantras = [];
-  data.mantras.push(mantra);
+  // Immutable append (new array reference): subscribers comparing by
+  // reference (React state) must re-render, otherwise the new mantra is
+  // saved but never SHOWN — the "mantras don't save" incident.
+  data.mantras = [...(data.mantras ?? []), mantra];
   notify();
   return mantra;
 }
@@ -3578,43 +4798,6 @@ export function getAverageDepression(days: string[] = []): number | null {
   return Math.round(values.reduce((s, v) => s + v, 0) / values.length);
 }
 
-// --- Obsidian notes ---
-export function getObsidianNotes(): ObsidianNote[] {
-  return data.obsidianNotes ?? [];
-}
-
-/** Import notes from a vault export. Replaces duplicates by fileName+content. */
-export function importObsidianNotes(notes: Omit<ObsidianNote, 'id'>[]): { added: number; replaced: number } {
-  const existing = [...(data.obsidianNotes ?? [])];
-  let added = 0;
-  let replaced = 0;
-  for (const n of notes) {
-    const idx = existing.findIndex((e) => e.fileName === n.fileName);
-    if (idx >= 0) {
-      if (existing[idx].content === n.content) continue;
-      existing[idx] = { ...existing[idx], content: n.content, importedAt: n.importedAt };
-      replaced++;
-    } else {
-      existing.push({ id: crypto.randomUUID(), ...n });
-      added++;
-    }
-    if (existing.length >= 500) break;
-  }
-  data.obsidianNotes = existing;
-  scheduleSave(data);
-  return { added, replaced };
-}
-
-export function removeObsidianNote(id: string): void {
-  data.obsidianNotes = (data.obsidianNotes ?? []).filter((n) => n.id !== id);
-  scheduleSave(data);
-}
-
-export function clearObsidianNotes(): void {
-  data.obsidianNotes = [];
-  scheduleSave(data);
-}
-
 // --- Missions ---
 export function getMissions(): Mission[] {
   return data.missions ?? [];
@@ -3642,13 +4825,498 @@ export function archiveMission(id: string): void {
   scheduleSave(data);
 }
 
+// --- Emotional Processing ---
+export function getEmotionalEvents(): import('./types').EmotionalEvent[] {
+  return data.emotionalEvents ?? [];
+}
+export function getEmotionalChecks(eventId?: string): import('./types').EmotionalCheck[] {
+  const all = data.emotionalChecks ?? [];
+  return eventId ? all.filter((c) => c.eventId === eventId) : all;
+}
+export function addEmotionalEvent(ev: Omit<import('./types').EmotionalEvent, 'id' | 'createdAt'>): import('./types').EmotionalEvent {
+  const e: import('./types').EmotionalEvent = { ...ev, id: crypto.randomUUID(), createdAt: new Date().toISOString() };
+  data.emotionalEvents = [...(data.emotionalEvents ?? []), e];
+  scheduleSave(data);
+  return e;
+}
+export function updateEmotionalEvent(id: string, patch: Partial<import('./types').EmotionalEvent>): void {
+  data.emotionalEvents = (data.emotionalEvents ?? []).map((e) => (e.id === id ? { ...e, ...patch } : e));
+  scheduleSave(data);
+  // Archive/restore must re-render immediately, otherwise the row looks stuck.
+  notify();
+}
+export function deleteEmotionalEvent(id: string): void {
+  data.emotionalEvents = (data.emotionalEvents ?? []).filter((e) => e.id !== id);
+  data.emotionalChecks = (data.emotionalChecks ?? []).filter((c) => c.eventId !== id);
+  scheduleSave(data);
+  notify();
+}
+export function upsertEmotionalCheck(eventId: string, date: string, intensity: number, note?: string, intensities?: Record<string, number>, noteEmotions?: string[]): import('./types').EmotionalCheck {
+  const cleanIntensities = intensities !== undefined ? sanitizeIntensityMap(intensities) : undefined;
+  const cleanNoteEmotions = noteEmotions !== undefined ? cleanEmotionTags(noteEmotions) : undefined;
+  const all = data.emotionalChecks ?? [];
+  const existing = all.find((c) => c.eventId === eventId && c.date === date);
+  if (existing) {
+    existing.intensity = intensity;
+    if (note !== undefined) existing.note = note;
+    if (cleanIntensities !== undefined) existing.intensities = cleanIntensities;
+    if (noteEmotions !== undefined) existing.noteEmotions = cleanNoteEmotions;
+    if (!existing.createdAt) existing.createdAt = new Date().toISOString();
+    // notify (not just scheduleSave): the detail view must re-render
+    // immediately so the user SEES the check — otherwise it looks lost.
+    notify();
+    return existing;
+  }
+  const c: import('./types').EmotionalCheck = { id: crypto.randomUUID(), eventId, date, intensity, note, intensities: cleanIntensities, noteEmotions: cleanNoteEmotions, createdAt: new Date().toISOString() };
+  data.emotionalChecks = [...all, c];
+  notify();
+  return c;
+}
+
+/** Keep only finite 1-10 values; returns undefined when nothing valid remains. */
+function sanitizeIntensityMap(raw: unknown): Record<string, number> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof k === 'string' && k.length > 0 && k.length <= 40 && typeof v === 'number' && Number.isFinite(v)) {
+      out[k] = Math.min(10, Math.max(1, Math.round(v)));
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+export function deleteEmotionalCheck(id: string): void {
+  data.emotionalChecks = (data.emotionalChecks ?? []).filter((c) => c.id !== id);
+  scheduleSave(data);
+}
+
+export function getRoutines(): import('./types').Routine[] {
+  return data.routines ?? [];
+}
+
+export function addRoutine(routine: Omit<import('./types').Routine, 'id' | 'createdAt'>): import('./types').Routine {
+  const newRoutine: import('./types').Routine = {
+    ...routine,
+    id: crypto.randomUUID(),
+    createdAt: new Date().toISOString(),
+  };
+  data.routines = [...(data.routines ?? []), newRoutine];
+  scheduleSave(data);
+  return newRoutine;
+}
+
+export function updateRoutine(id: string, patch: Partial<import('./types').Routine>): void {
+  data.routines = (data.routines ?? []).map((r) => (r.id === id ? { ...r, ...patch } : r));
+  scheduleSave(data);
+}
+
+export function deleteRoutine(id: string): void {
+  data.routines = (data.routines ?? []).filter((r) => r.id !== id);
+  scheduleSave(data);
+}
+
+export function getRoutinesForTrigger(triggerId: string): import('./types').Routine[] {
+  return (data.routines ?? []).filter((r) => r.triggerId === triggerId);
+}
+
+export interface RoutineProgress {
+  done: number;
+  total: number;
+  /** 0..1 (1 when total is 0 — nothing to do). */
+  pct: number;
+  /** First undone step in order (null when all done) — "reprendre ici". */
+  next: import('./types').RoutineStep | null;
+}
+
+/** Progress snapshot of a routine (pure, works on any routine object). */
+export function routineProgress(routine: Pick<import('./types').Routine, 'steps' | 'progress'>): RoutineProgress {
+  const steps = [...(routine.steps ?? [])].sort((a, b) => a.order - b.order);
+  const doneSet = new Set(routine.progress?.doneStepIds ?? []);
+  const done = steps.filter((s) => doneSet.has(s.id)).length;
+  return {
+    done,
+    total: steps.length,
+    pct: steps.length === 0 ? 1 : done / steps.length,
+    next: steps.find((s) => !doneSet.has(s.id)) ?? null,
+  };
+}
+
+/**
+ * Toggle one routine step done/undone. Persists + notifies (the UI must
+ * re-render immediately — same lesson as upsertEmotionalCheck: no silent state).
+ */
+export function toggleRoutineStep(routineId: string, stepId: string): import('./types').Routine | null {
+  const routine = (data.routines ?? []).find((r) => r.id === routineId);
+  if (!routine || !routine.steps.some((s) => s.id === stepId)) return null;
+  const done = new Set(routine.progress?.doneStepIds ?? []);
+  if (done.has(stepId)) done.delete(stepId);
+  else done.add(stepId);
+  // Keep only ids of steps that still exist (rename-safe, delete-safe).
+  const known = new Set(routine.steps.map((s) => s.id));
+  routine.progress = { doneStepIds: [...done].filter((id) => known.has(id)), updatedAt: new Date().toISOString() };
+  notify();
+  return routine;
+}
+
+/** Reset a routine's progress (start the day over). */
+export function resetRoutineProgress(routineId: string): boolean {
+  const routine = (data.routines ?? []).find((r) => r.id === routineId);
+  if (!routine) return false;
+  routine.progress = undefined;
+  notify();
+  return true;
+}
+
+/** Rename one routine step (phases are user-editable). */
+export function updateRoutineStep(routineId: string, stepId: string, label: string): boolean {
+  const routine = (data.routines ?? []).find((r) => r.id === routineId);
+  const clean = label.trim().slice(0, 120);
+  if (!routine || !clean) return false;
+  const step = routine.steps.find((s) => s.id === stepId);
+  if (!step) return false;
+  step.label = clean;
+  notify();
+  return true;
+}
+
+/** Delete one routine step (progress ids are purged with it). */
+export function deleteRoutineStep(routineId: string, stepId: string): boolean {
+  const routine = (data.routines ?? []).find((r) => r.id === routineId);
+  if (!routine || !routine.steps.some((s) => s.id === stepId)) return false;
+  routine.steps = routine.steps.filter((s) => s.id !== stepId);
+  if (routine.progress) {
+    const kept = routine.progress.doneStepIds.filter((id) => id !== stepId);
+    routine.progress = { doneStepIds: kept, updatedAt: new Date().toISOString() };
+  }
+  notify();
+  return true;
+}
+
+/** The depression-day protocol routine, if the user kept it. */
+export function getDepressionProtocol(): import('./types').Routine | undefined {
+  return (data.routines ?? []).find((r) => r.kind === 'depression-day');
+}
+
+// --- One-shot wellbeing seeds (user-approved) ---
+const OUTING_GUARD_LABEL = 'Sortie sociale impromptue (heures non libres / non programmée)';
+const OUTING_GUARD_WEIGHT = 25;
+const OUTING_GUARD_DIMENSION = 'structural';
+const DEPRESSION_PROTOCOL_NAME = 'Protocole jour dépression';
+const DEPRESSION_PROTOCOL_PHASES = [
+  'Ancrage — lumière du jour, douche, lit fait (remettre le corps dans la journée)',
+  'Corps — marche 20 à 30 minutes dehors, sans téléphone',
+  'Nourrir — un vrai repas assis, pas debout ni sucré seul',
+  'Lien — un contact humain (message, appel, voisin), même bref',
+  'Minuscule — une seule micro-tâche de 10 minutes, puis stop',
+  'Apaiser — soirée douce, écrans coupés 1h avant le coucher',
+];
+
+/**
+ * One-shot seeds approved by the user: the unplanned-outing guard principle
+ * (Structural +25%) and the depression-day protocol routine (6 editable
+ * phases). Idempotent via preference flags — a user deletion is respected
+ * and never re-seeded.
+ */
+export function seedWellbeingDefaults(): { outingGuard: boolean; protocol: boolean } {
+  // Ensure default dimensions exist first (self-healing getter).
+  getChaosDimensions();
+  const prefs = getPreferences();
+  let outingGuard = false;
+  let protocol = false;
+  if (!prefs.outingGuardSeeded) {
+    const dim = data.chaosDimensions.find((d) => d.id === OUTING_GUARD_DIMENSION);
+    const already = dim?.triggers.some(
+      (t) => t.label.trim().toLocaleLowerCase() === OUTING_GUARD_LABEL.toLocaleLowerCase(),
+    );
+    if (dim && !already) {
+      dim.triggers.push({ id: crypto.randomUUID(), label: OUTING_GUARD_LABEL, weight: OUTING_GUARD_WEIGHT, active: true });
+      outingGuard = true;
+    }
+    updatePreferences({ outingGuardSeeded: true });
+  }
+  if (!prefs.depressionProtocolSeeded) {
+    const already = (data.routines ?? []).some((r) => r.kind === 'depression-day');
+    if (!already) {
+      let anchor = data.chaosDimensions
+        .find((d) => d.id === 'emotional')
+        ?.triggers.find((t) => t.label === 'Protocole dépression');
+      if (!anchor) {
+        const emo = data.chaosDimensions.find((d) => d.id === 'emotional');
+        if (emo) {
+          anchor = { id: crypto.randomUUID(), label: 'Protocole dépression', weight: 0, active: true };
+          emo.triggers.push(anchor);
+        }
+      }
+      if (anchor) {
+        const now = new Date().toISOString();
+        data.routines = [...(data.routines ?? []), {
+          id: crypto.randomUUID(),
+          triggerId: anchor.id,
+          name: DEPRESSION_PROTOCOL_NAME,
+          kind: 'depression-day',
+          steps: DEPRESSION_PROTOCOL_PHASES.map((label, i) => ({ id: crypto.randomUUID(), label, order: i })),
+          createdAt: now,
+        }];
+        protocol = true;
+      }
+    }
+    updatePreferences({ depressionProtocolSeeded: true });
+  }
+  if (outingGuard || protocol) notify();
+  return { outingGuard, protocol };
+}
+
+/** Normalise un kind d'event chaos (fallback 'violation' pour l'existant). */
+export function normalizeChaosEventKind(v: unknown): ChaosEventKind {
+  return typeof v === 'string' && (CHAOS_EVENT_KINDS as string[]).includes(v)
+    ? (v as ChaosEventKind)
+    : 'violation';
+}
+
+export function addChaosTrigger(dimensionId: string, label: string, weight: number, kind?: ChaosEventKind | string): import('./types').ChaosTrigger | null {
+  const dim = data.chaosDimensions.find((d) => d.id === dimensionId);
+  if (!dim) return null;
+  // Anti-doublon : un label déjà présent (casse/espaces ignorés) est retourné tel quel.
+  const wanted = normalizeTriggerLabel(label);
+  const existing = dim.triggers.find((t) => normalizeTriggerLabel(t.label) === wanted);
+  if (existing) {
+    // Backfill le kind si l'ancien trigger n'en avait pas.
+    if (!existing.kind) {
+      existing.kind = normalizeChaosEventKind(kind);
+      scheduleSave(data);
+    }
+    return existing;
+  }
+  const trigger: import('./types').ChaosTrigger = {
+    id: crypto.randomUUID(),
+    label: label.trim(),
+    weight: Math.max(0, Math.min(100, weight)),
+    active: true, // new principle starts held — uncheck when violated
+    kind: normalizeChaosEventKind(kind),
+  };
+  dim.triggers.push(trigger);
+  scheduleSave(data);
+  return trigger;
+}
+
+/** Rename a chaos principle. Trims, rejects empty, refuses duplicates
+ * (normalized label already used by another trigger). Returns true on rename. */
+export function renameChaosTrigger(dimId: string, triggerId: string, newLabel: string): boolean {
+  const dim = data.chaosDimensions.find((d) => d.id === dimId);
+  const trigger = dim?.triggers.find((t) => t.id === triggerId);
+  if (!trigger) return false;
+  const clean = newLabel.trim().replace(/\s+/g, ' ').slice(0, 120);
+  if (!clean) return false;
+  const wanted = normalizeTriggerLabel(clean);
+  if (dim!.triggers.some((t) => t.id !== triggerId && normalizeTriggerLabel(t.label) === wanted)) return false;
+  if (normalizeTriggerLabel(trigger.label) === wanted) return true;
+  trigger.label = clean;
+  scheduleSave(data);
+  notify();
+  return true;
+}
+
+/** Delete a principle permanently (its routines are removed too). */
+export function deleteChaosTrigger(dimId: string, triggerId: string): boolean {
+  const dim = data.chaosDimensions.find((d) => d.id === dimId);
+  if (!dim) return false;
+  const idx = dim.triggers.findIndex((t) => t.id === triggerId);
+  if (idx < 0) return false;
+  dim.triggers.splice(idx, 1);
+  data.routines = (data.routines ?? []).filter((r) => r.triggerId !== triggerId);
+  scheduleSave(data);
+  notify();
+  return true;
+}
+
+// --- Chaos boosts: one-shot relief actions (not habits, not principles) ---
+function boostList(): ChaosBoost[] {
+  if (!Array.isArray(data.chaosBoosts)) data.chaosBoosts = [];
+  return data.chaosBoosts;
+}
+
+export function getChaosBoosts(dimensionId?: string): ChaosBoost[] {
+  const all = boostList();
+  return dimensionId ? all.filter((b) => b.dimensionId === dimensionId) : [...all];
+}
+
+/** Add a one-shot boost to a dimension. Returns it, or null (unknown dim / empty label). */
+export function addChaosBoost(dimensionId: string, label: string, relief: number): ChaosBoost | null {
+  // Prime les dimensions par défaut (comme l'UI via getChaosDimensions).
+  if (!data.chaosDimensions.some((d) => d.id === dimensionId)) getChaosDimensions();
+  if (!data.chaosDimensions.some((d) => d.id === dimensionId)) return null;
+  const clean = label.trim().replace(/\s+/g, ' ').slice(0, 120);
+  if (!clean) return null;
+  const r = typeof relief === 'number' && Number.isFinite(relief) ? Math.max(0, Math.min(100, Math.round(relief))) : 0;
+  if (r <= 0) return null;
+  const boost: ChaosBoost = {
+    id: crypto.randomUUID(),
+    dimensionId,
+    label: clean,
+    relief: r,
+    createdAt: new Date().toISOString(),
+  };
+  boostList().push(boost);
+  scheduleSave(data);
+  notify();
+  return boost;
+}
+
+/** Toggle a boost done ↔ pending. Done stamps today; relief lasts CHAOS_BOOST_RELIEF_DAYS. */
+export function toggleChaosBoost(boostId: string, todayKey?: string): boolean {
+  const boost = boostList().find((b) => b.id === boostId);
+  if (!boost) return false;
+  if (boost.doneAt) {
+    delete boost.doneAt;
+  } else {
+    boost.doneAt = todayKey && isValidDateKey(todayKey) ? todayKey : toLocalDateKey(new Date());
+  }
+  scheduleSave(data);
+  notify();
+  return true;
+}
+
+export function deleteChaosBoost(boostId: string): boolean {
+  const list = boostList();
+  const idx = list.findIndex((b) => b.id === boostId);
+  if (idx < 0) return false;
+  list.splice(idx, 1);
+  scheduleSave(data);
+  notify();
+  return true;
+}
+
+// --- Chaos transient events (decaying one-off shocks) ---
+function chaosEventList(): ChaosEvent[] {
+  if (!Array.isArray(data.chaosEvents)) data.chaosEvents = [];
+  return data.chaosEvents;
+}
+
+export function getChaosEvents(dimensionId?: string): ChaosEvent[] {
+  const all = chaosEventList();
+  return dimensionId ? all.filter((e) => e.dimensionId === dimensionId) : [...all];
+}
+
+function chaosEventMemoryList(): ChaosEventMemory[] {
+  if (!Array.isArray(data.chaosEventMemory)) data.chaosEventMemory = [];
+  return data.chaosEventMemory;
+}
+
+/** Reusable event memory, most-used first (then most recent). */
+export function getChaosEventMemory(): ChaosEventMemory[] {
+  return [...chaosEventMemoryList()].sort(
+    (a, b) => b.uses - a.uses || b.lastUsedAt.localeCompare(a.lastUsedAt),
+  );
+}
+
+export function deleteChaosEventMemory(id: string): boolean {
+  const list = chaosEventMemoryList();
+  const idx = list.findIndex((m) => m.id === id);
+  if (idx < 0) return false;
+  list.splice(idx, 1);
+  scheduleSave(data);
+  notify();
+  return true;
+}
+
+function rememberChaosEvent(
+  label: string,
+  impact: number,
+  dimensionId: string,
+  kind: ChaosEventKind | undefined,
+  at: string,
+): void {
+  const list = chaosEventMemoryList();
+  const key = label.toLocaleLowerCase();
+  const existing = list.find((m) => m.label.trim().toLocaleLowerCase() === key);
+  if (existing) {
+    existing.label = label;
+    existing.impact = impact;
+    existing.uses = Math.max(1, existing.uses || 1) + 1;
+    existing.lastUsedAt = at;
+    existing.lastDimensionId = dimensionId;
+    if (kind) existing.kind = kind;
+    return;
+  }
+  list.push({
+    id: crypto.randomUUID(),
+    label,
+    impact,
+    uses: 1,
+    lastUsedAt: at,
+    lastDimensionId: dimensionId,
+    ...(kind ? { kind } : {}),
+  });
+}
+
+export function addChaosEvent(
+  dimensionId: string,
+  label: string,
+  impact: number,
+  dateKey?: string,
+  kind?: ChaosEventKind,
+): ChaosEvent | null {
+  if (!data.chaosDimensions.some((d) => d.id === dimensionId)) getChaosDimensions();
+  if (!data.chaosDimensions.some((d) => d.id === dimensionId)) return null;
+  const clean = label.trim().replace(/\s+/g, ' ').slice(0, 120);
+  if (!clean) return null;
+  const r = typeof impact === 'number' && Number.isFinite(impact) ? Math.max(1, Math.min(100, Math.round(impact))) : 0;
+  if (r <= 0) return null;
+  const date = dateKey && isValidDateKey(dateKey) ? dateKey : toLocalDateKey(new Date());
+  const at = new Date().toISOString();
+  const safeKind = kind && (CHAOS_EVENT_KINDS as string[]).includes(kind) ? kind : undefined;
+  const event: ChaosEvent = {
+    id: crypto.randomUUID(),
+    dimensionId,
+    label: clean,
+    impact: r,
+    date,
+    createdAt: at,
+    ...(safeKind ? { kind: safeKind } : {}),
+  };
+  chaosEventList().push(event);
+  rememberChaosEvent(clean, r, dimensionId, safeKind, at);
+  scheduleSave(data);
+  notify();
+  return event;
+}
+
+export function deleteChaosEvent(id: string): boolean {
+  const list = chaosEventList();
+  const idx = list.findIndex((e) => e.id === id);
+  if (idx < 0) return false;
+  list.splice(idx, 1);
+  scheduleSave(data);
+  notify();
+  return true;
+}
+
+/** Days since a YYYY-MM-DD key (local civil days). NaN when invalid. */
+function daysSinceDateKey(key: string, asOf: Date): number {
+  const [y, m, d] = key.split('-').map(Number);
+  if (!y || !m || !d) return NaN;
+  const then = new Date(y, m - 1, d);
+  const now = new Date(asOf.getFullYear(), asOf.getMonth(), asOf.getDate());
+  return Math.round((now.getTime() - then.getTime()) / 86400000);
+}
+
+/** Active relief for a dimension: completed boosts younger than CHAOS_BOOST_RELIEF_DAYS. */
+export function boostReliefForDimension(dimId: string, asOf?: Date): number {
+  const today = asOf ?? new Date();
+  let relief = 0;
+  for (const b of boostList()) {
+    if (b.dimensionId !== dimId || !b.doneAt) continue;
+    const age = daysSinceDateKey(b.doneAt, today);
+    if (Number.isFinite(age) && age >= 0 && age < CHAOS_BOOST_RELIEF_DAYS) relief += b.relief;
+  }
+  return Math.min(100, relief);
+}
+
 export function exportAllData(): AppData {
   // Return a deep clone so callers cannot mutate internal state
   return JSON.parse(JSON.stringify(data));
 }
 
 // --- Chaos ---
-// Chaos is 100% auto-driven from habits. Dimensions are categories only — no manual triggers.
 const DEFAULT_CHAOS: ChaosDimension[] = [
   { id: 'social', name: 'Social', triggers: [] },
   { id: 'financial', name: 'Financial', triggers: [] },
@@ -3657,28 +5325,69 @@ const DEFAULT_CHAOS: ChaosDimension[] = [
   { id: 'spiritual', name: 'Spiritual', triggers: [] },
   { id: 'emotional', name: 'Emotional', triggers: [] },
   { id: 'energy', name: 'Energy', triggers: [] },
+  { id: 'startup', name: 'Startup', triggers: [] },
+  // Self-esteem: habits that protect how you see yourself (shame resilience,
+  // humiliation recovery, self-compassion). A missing self-care habit heats
+  // this dimension — distinct from Emotional (passing states) : this is the
+  // slow background evaluation of self-worth (Rosenberg; Neff).
+  { id: 'selfesteem', name: 'Estime de soi', triggers: [] },
+  // Desire: attraction, sexuality, longing — NOT addiction/compulsion.
+  // Linked habits heat this dimension when missed.
+  { id: 'desire', name: 'Désir', triggers: [] },
+  // Discipline: self-control & recovery commitments (No PMO, Gym, phone out
+  // of reach…). Protective habits heat this dimension when missed — the
+  // pressure-to-relapse gauge.
+  { id: 'discipline', name: 'Discipline', triggers: [] },
 ];
 
 export function getDefaultChaosDimensions(): ChaosDimension[] {
   return JSON.parse(JSON.stringify(DEFAULT_CHAOS));
 }
 
+// Normalise un label pour la déduplication (casse/espaces insignifiants).
+export function normalizeTriggerLabel(label: string): string {
+  return label.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+// Supprime les triggers en double (même label normalisé) en gardant le premier.
+// Les doublons naissent des réimports : la migration ci-dessous régénérait un
+// nouvel id aléatoire à chaque fois, invisible à la déduplication par id.
+export function dedupeChaosTriggers<T extends { id: string; label: string }>(triggers: T[]): T[] {
+  const seen = new Set<string>();
+  return triggers.filter((t) => {
+    const key = normalizeTriggerLabel(t.label);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 // Merge stored dimensions with the current defaults. New defaults (e.g.
-// 'emotional') are appended for users whose data was saved by an older
+// 'emotional', 'startup') are appended for users whose data was saved by an older
 // version that didn't include them. User customisations on existing
-// dimensions are preserved by id.
+// dimensions are preserved by id. Custom dimensions not in defaults are kept.
 export function mergeChaosDimensions(stored: ChaosDimension[]): ChaosDimension[] {
   const defaults = getDefaultChaosDimensions();
   const storedById = new Map(stored.filter((d) => d && d.id).map((d) => [d.id, d]));
-  return defaults.map((d) => {
+  const withKind = (triggers: ChaosTrigger[] | undefined): ChaosTrigger[] =>
+    (triggers ?? []).map((t) => (t && !t.kind ? { ...t, kind: normalizeChaosEventKind((t as { kind?: unknown }).kind) } : t));
+  const merged = defaults.map((d) => {
     const prior = storedById.get(d.id);
-    return prior ? { ...d, triggers: prior.triggers ?? [] } : d;
+    if (!prior) return d;
+    const renamed = typeof prior.name === 'string' && prior.name.trim() ? prior.name.trim().slice(0, 60) : d.name;
+    return { ...d, name: renamed, triggers: withKind(prior.triggers) };
   });
+  // Preserve custom dimensions (e.g. user-created startup variants)
+  for (const [id, dim] of storedById) {
+    if (!defaults.some((d) => d.id === id)) merged.push({ ...dim, triggers: withKind(dim.triggers) });
+  }
+  return merged;
 }
 
 export function getChaosDimensions(): ChaosDimension[] {
   const defaults = getDefaultChaosDimensions();
-  if (!data.chaosDimensions || data.chaosDimensions.length === 0) {
+  const hadStoredDimensions = Array.isArray(data.chaosDimensions) && data.chaosDimensions.length > 0;
+  if (!hadStoredDimensions) {
     data.chaosDimensions = defaults;
   } else {
     // Self-heal: if any default dimension is missing from persisted data
@@ -3690,7 +5399,156 @@ export function getChaosDimensions(): ChaosDimension[] {
       data.chaosDimensions = mergeChaosDimensions(data.chaosDimensions);
     }
   }
-  return data.chaosDimensions;
+  // One-shot historical seeds. Previously these two principles were re-added
+  // on EVERY read whenever they were missing, so deleting them was impossible.
+  // Now they are seeded once on fresh installs only; an existing install whose
+  // user already deleted them keeps them deleted forever.
+  const prefs = getPreferences();
+  const seedOnce = prefs.principleSeedsSeeded !== true;
+  if (seedOnce) {
+    data.preferences = { ...prefs, principleSeedsSeeded: true };
+    scheduleSave(data);
+  }
+  // Seed: Startup principle "No LLM or models with 55+ Intelligence" +75%.
+  const STARTUP_NO_LLM_ID = 'startup-no-llm-55';
+  const STARTUP_NO_LLM_LABEL = 'No LLM or models with 55+ Intelligence';
+  const startup = data.chaosDimensions.find((d) => d.id === 'startup');
+  if (startup) {
+    startup.triggers = dedupeChaosTriggers(startup.triggers);
+    for (const t of startup.triggers) {
+      if (!t.kind) t.kind = 'violation';
+    }
+    const wanted = normalizeTriggerLabel(STARTUP_NO_LLM_LABEL);
+    if (seedOnce && !hadStoredDimensions && !startup.triggers.some((t) => normalizeTriggerLabel(t.label) === wanted)) {
+      startup.triggers.push({ id: STARTUP_NO_LLM_ID, label: STARTUP_NO_LLM_LABEL, weight: 75, active: true, kind: 'violation' });
+    }
+  }
+  // Seed: Energy principle "Pas de café après 14h" +25% with si-alors shield.
+  const COFFEE_PRINCIPLE_ID = 'energy-no-coffee-after-14h';
+  const COFFEE_PRINCIPLE_LABEL = 'Pas de café après 14h';
+  const energy = data.chaosDimensions.find((d) => d.id === 'energy');
+  if (energy) {
+    energy.triggers = dedupeChaosTriggers(energy.triggers);
+    for (const t of energy.triggers) {
+      if (!t.kind) t.kind = 'violation';
+    }
+    const wantedCoffee = normalizeTriggerLabel(COFFEE_PRINCIPLE_LABEL);
+    if (seedOnce && !hadStoredDimensions && !energy.triggers.some((t) => normalizeTriggerLabel(t.label) === wantedCoffee)) {
+      energy.triggers.push({
+        id: COFFEE_PRINCIPLE_ID,
+        label: COFFEE_PRINCIPLE_LABEL,
+        weight: 25,
+        active: true,
+        kind: 'temptation',
+        ifThen: { cue: 'envie de café après 14h', action: 'thé + marche 5 min' },
+      });
+    }
+  }
+  // Migration: strip legacy emoji from the seeded depression-protocol anchor.
+  const emotionalDim = data.chaosDimensions.find((d) => d.id === 'emotional');
+  if (emotionalDim) {
+    for (const t of emotionalDim.triggers) {
+      if (t.label === '🌧️ Protocole dépression') {
+        t.label = 'Protocole dépression';
+        scheduleSave(data);
+      }
+    }
+  }
+  // Backfill: tout trigger sans kind (données anciennes) devient 'violation'.
+  for (const dim of data.chaosDimensions) {
+    for (const t of dim.triggers ?? []) {
+      if (!t.kind) t.kind = normalizeChaosEventKind((t as { kind?: unknown }).kind);
+    }
+  }
+  maybeResetDailyPrinciples();
+  const hidden = new Set(getPreferences().hiddenChaosDimensionIds ?? []);
+  if (hidden.size === 0) return data.chaosDimensions;
+  return data.chaosDimensions.filter((d) => !hidden.has(d.id));
+}
+
+export function isDefaultChaosDimension(id: string): boolean {
+  return DEFAULT_CHAOS.some((d) => d.id === id);
+}
+
+/** Default dimensions currently hidden by the user (restorable). */
+export function getHiddenChaosDimensions(): ChaosDimension[] {
+  getChaosDimensions(); // ensure defaults are materialized
+  const hidden = new Set(getPreferences().hiddenChaosDimensionIds ?? []);
+  return (data.chaosDimensions ?? []).filter((d) => hidden.has(d.id));
+}
+
+/** Add a custom dimension. Returns null when name is empty or already used. */
+export function addChaosDimension(name: string): ChaosDimension | null {
+  getChaosDimensions();
+  const clean = name.trim().replace(/\s+/g, ' ').slice(0, 60);
+  if (!clean) return null;
+  const norm = clean.toLocaleLowerCase();
+  if ((data.chaosDimensions ?? []).some((d) => d.name.trim().toLocaleLowerCase() === norm)) return null;
+  const dim: ChaosDimension = {
+    id: `custom-${crypto.randomUUID()}`,
+    name: clean,
+    triggers: [],
+  };
+  data.chaosDimensions = [...(data.chaosDimensions ?? []), dim];
+  notify();
+  return dim;
+}
+
+/** Rename any dimension (default or custom). Rejects empty/duplicate names. */
+export function renameChaosDimension(id: string, name: string): boolean {
+  getChaosDimensions();
+  const dim = data.chaosDimensions.find((d) => d.id === id);
+  if (!dim) return false;
+  const clean = name.trim().replace(/\s+/g, ' ').slice(0, 60);
+  if (!clean) return false;
+  const norm = clean.toLocaleLowerCase();
+  if (data.chaosDimensions.some((d) => d.id !== id && d.name.trim().toLocaleLowerCase() === norm)) return false;
+  if (dim.name === clean) return true;
+  dim.name = clean;
+  notify();
+  return true;
+}
+
+/** Remove a dimension: custom ones are deleted with their content; default
+ * ones are hidden (and can be restored later from the dimension manager). */
+export function removeChaosDimension(id: string): boolean {
+  getChaosDimensions();
+  const dim = data.chaosDimensions.find((d) => d.id === id);
+  if (!dim) return false;
+  if (isDefaultChaosDimension(id)) {
+    const hidden = new Set(getPreferences().hiddenChaosDimensionIds ?? []);
+    if (hidden.has(id)) return true;
+    hidden.add(id);
+    updatePreferences({ hiddenChaosDimensionIds: [...hidden] });
+    return true;
+  }
+  const triggerIds = new Set((dim.triggers ?? []).map((t) => t.id));
+  data.chaosDimensions = data.chaosDimensions.filter((d) => d.id !== id);
+  data.routines = (data.routines ?? []).filter((r) => !triggerIds.has(r.triggerId));
+  data.chaosBoosts = (data.chaosBoosts ?? []).filter((b) => b.dimensionId !== id);
+  data.chaosEvents = (data.chaosEvents ?? []).filter((e) => e.dimensionId !== id);
+  for (const h of data.habits) {
+    if (Array.isArray(h.chaosLinks)) {
+      const kept = h.chaosLinks.filter((l) => l.dimension !== id);
+      if (kept.length > 0) h.chaosLinks = kept;
+      else h.chaosLinks = undefined;
+    }
+    if (h.chaosDimension === id) {
+      h.chaosDimension = undefined;
+      h.chaosImpact = undefined;
+      h.chaosThresholdDays = undefined;
+    }
+  }
+  notify();
+  return true;
+}
+
+/** Show a previously hidden default dimension again. */
+export function restoreChaosDimension(id: string): boolean {
+  const current = getPreferences().hiddenChaosDimensionIds ?? [];
+  if (!current.includes(id)) return false;
+  updatePreferences({ hiddenChaosDimensionIds: current.filter((x) => x !== id) });
+  return true;
 }
 
 /**
@@ -3793,6 +5651,61 @@ export function toggleChaosTrigger(dimId: string, triggerId: string): void {
   }
 }
 
+/**
+ * Principles are day-state ("held today"), like check-ins: the first read
+ * of a new day unchecks every flag so each morning starts from zero —
+ * you re-check what you actually hold. Idempotent per day
+ * (preference-stamped).
+ * Note: flags written before the tenu/violé flip keep their value on
+ * import — the next morning reset normalizes them.
+ */
+export function maybeResetDailyPrinciples(todayKey?: string): boolean {
+  const today = todayKey ?? toLocalDateKey(new Date());
+  try {
+    const last = getPreferences().lastPrincipleResetDay ?? '';
+    if (last === today) return false;
+    // First run (no stamp yet): stamp today without wiping — the fresh
+    // day starts held, uncheck happens on the next day change.
+    if (!last) {
+      try { updatePreferences({ lastPrincipleResetDay: today }); } catch { /* ignore */ }
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  let changed = false;
+  for (const dim of data.chaosDimensions ?? []) {
+    for (const t of dim.triggers ?? []) {
+      if (t.active) {
+        t.active = false;
+        changed = true;
+      }
+    }
+  }
+  try {
+    updatePreferences({ lastPrincipleResetDay: today });
+  } catch { /* ignore */ }
+  if (changed) notify();
+  return changed;
+}
+
+/** One implementation-intention shield per principle (null/empty clears it). */
+export function setTriggerIfThen(dimId: string, triggerId: string, plan: IfThenPlan | null): boolean {
+  const dim = data.chaosDimensions.find((d) => d.id === dimId);
+  const trigger = dim?.triggers.find((t) => t.id === triggerId);
+  if (!trigger) return false;
+  if (!plan || !plan.cue.trim() || !plan.action.trim()) {
+    delete trigger.ifThen;
+  } else {
+    trigger.ifThen = {
+      cue: plan.cue.trim().slice(0, MAX_IF_THEN_TEXT),
+      action: plan.action.trim().slice(0, MAX_IF_THEN_TEXT),
+    };
+  }
+  notify();
+  return true;
+}
+
 export function resetChaos(): void {
   data.chaosDimensions = getDefaultChaosDimensions();
   notify();
@@ -3834,7 +5747,7 @@ function trackingStart(habit: Habit): Date | null {
 // Count consecutive missed days for a habit, starting from YESTERDAY and walking
 // backward. Today is excluded (still in progress). Days before the habit's
 // tracking start are not counted, and the window is capped at 90 days.
-function computeMissedStreak(habit: Habit, today: Date): number {
+export function computeMissedStreak(habit: Habit, today: Date): number {
   const yesterday = new Date(today);
   yesterday.setDate(yesterday.getDate() - 1);
 
@@ -3862,6 +5775,62 @@ function computeMissedStreak(habit: Habit, today: Date): number {
   return missedStreak;
 }
 
+/** Expected chaos sessions per week (1-7). Undefined/7 = daily (legacy behavior). */
+export function chaosPerWeekOf(habit: Pick<Habit, 'chaosPerWeek'>): number {
+  const v = habit.chaosPerWeek;
+  return typeof v === 'number' && Number.isFinite(v) ? Math.min(7, Math.max(1, Math.round(v))) : 7;
+}
+
+export interface MissedSessions {
+  /** Expected sessions in the trailing window. */
+  expected: number;
+  /** Distinct completed days in the window (one day = one session at most). */
+  done: number;
+  /** Missed = max(0, expected − done). May be fractional for non-daily habits. */
+  missed: number;
+  /** Trailing window length in days, anchored yesterday (today isn't over). */
+  windowDays: number;
+  /** Sessions per week of the habit. */
+  perWeek: number;
+}
+
+/**
+ * Occurrence-based miss counting — the cry-wolf guard for non-daily habits.
+ * A 3×/week habit must NOT heat chaos after 2 calendar days off.
+ *
+ * Window = ceil(threshold × 7 / perWeek) trailing days ending yesterday;
+ * expected = perWeek × countedDays / 7 (prorated when the habit is newer
+ * than the window — no penalty before the tool existed); missed = expected − done.
+ *
+ * For daily habits (perWeek 7): window = threshold, expected = threshold
+ * (integer), missed ⟺ the last `threshold` days are ALL missed — IDENTICAL
+ * to the consecutive-day streak. One code path, zero behavior change daily.
+ */
+export function computeMissedSessions(habit: Habit, thresholdDays: number, today: Date): MissedSessions {
+  const perWeek = chaosPerWeekOf(habit);
+  const fullWindow = Math.max(1, Math.ceil((thresholdDays * 7) / perWeek));
+  const startBoundary = trackingStart(habit);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const keyOf = (d: Date): string => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  let countedDays = 0;
+  const doneDates = new Set<string>();
+  for (let i = 1; i <= fullWindow; i++) {
+    const d = new Date(today);
+    d.setDate(d.getDate() - i);
+    if (startBoundary) {
+      const dStart = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+      if (dStart < startBoundary) break;
+    }
+    countedDays++;
+    const key = keyOf(d);
+    const ci = data.checkIns.find((c) => c.habitId === habit.id && c.date === key);
+    if (ci && ci.completed) doneDates.add(key);
+  }
+  const expected = (perWeek * countedDays) / 7;
+  const missed = Math.max(0, expected - doneDates.size);
+  return { expected, done: doneDates.size, missed, windowDays: countedDays, perWeek };
+}
+
 export function computeAutoChaos(asOf?: Date): Map<string, { trigger: ChaosTrigger; habitName: string }[]> {
   const autoTriggerMap = new Map<string, { trigger: ChaosTrigger; habitName: string }[]>();
   const today = asOf ?? new Date();
@@ -3870,16 +5839,20 @@ export function computeAutoChaos(asOf?: Date): Map<string, { trigger: ChaosTrigg
     if (habit.archived) continue;
     if (!habit.chaosDimension || !habit.chaosImpact || !habit.chaosThresholdDays) continue;
 
-    const missedStreak = computeMissedStreak(habit, today);
+    const streak = computeMissedStreak(habit, today);
+    const sess = computeMissedSessions(habit, habit.chaosThresholdDays, today);
 
-    if (missedStreak >= habit.chaosThresholdDays) {
+    if (sess.missed >= habit.chaosThresholdDays) {
       const triggerId = `auto_${habit.id}`;
-      const label = `"${habit.name}" missed ${missedStreak}d (threshold ${habit.chaosThresholdDays}d)`;
+      const label = sess.perWeek < 7
+        ? `"${habit.name}" missed ${Math.round(sess.missed * 10) / 10} sessions (threshold ${habit.chaosThresholdDays})`
+        : `"${habit.name}" missed ${streak}d (threshold ${habit.chaosThresholdDays}d)`;
       const trigger: ChaosTrigger = {
         id: triggerId,
         label,
         weight: habit.chaosImpact,
         active: true,
+        kind: 'relapse',
       };
       if (!autoTriggerMap.has(habit.chaosDimension)) {
         autoTriggerMap.set(habit.chaosDimension, []);
@@ -3906,10 +5879,17 @@ export function getChaosTriggersForDimension(dimId: string): ChaosTrigger[] {
 
 /**
  * Total chaos percentage for a dimension (manual + auto, capped at 100).
+ * Manual principles heat while UNCHECKED (violated); auto habit triggers
+ * heat while active (missed past threshold).
  */
 export function getChaosPercentageForDimension(dimId: string): number {
-  const triggers = getChaosTriggersForDimension(dimId);
-  return Math.min(100, triggers.reduce((s, t) => s + (t.active ? t.weight : 0), 0));
+  const dim = data.chaosDimensions.find((d) => d.id === dimId);
+  const manual = dim ? dim.triggers : [];
+  const autoMap = computeAutoChaos();
+  const auto = autoMap.get(dimId)?.map((e) => e.trigger) ?? [];
+  const manualPct = manual.reduce((s, t) => s + (!t.active ? t.weight : 0), 0);
+  const autoPct = auto.reduce((s, t) => s + (t.active ? t.weight : 0), 0);
+  return Math.min(100, manualPct + autoPct);
 }
 
 // --- Chaos report (full picture for the dashboard) ---
@@ -3920,31 +5900,62 @@ export interface ChaosHabitStatus {
   habitId: string;
   habitName: string;
   impact: number;        // chaos Impact %
-  thresholdDays: number; // consecutive missed days needed to trigger
-  missedStreak: number;  // current consecutive missed days (from yesterday)
+  thresholdDays: number; // missed sessions needed to trigger (days when daily)
+  missedStreak: number;  // missed sessions (consecutive missed days when daily)
   triggered: boolean;    // missedStreak >= thresholdDays
+  /** Expected sessions per week (7 = daily). Drives "séances" vs "jours" labels. */
+  perWeek: number;
   /** 0..1 how close the habit is to triggering (missedStreak/thresholdDays). */
   progress: number;
   /** Optional user note explaining WHY this habit destabilises this dimension. */
   cause?: string;
+  /** The habit's intentions ("why I do this") — surfaced in Chaos so the
+   * reason is visible exactly where the pressure is felt. */
+  why?: string[];
+}
+
+export interface ChaosBoostStatus {
+  id: string;
+  label: string;
+  relief: number;
+  /** YYYY-MM-DD when completed (absent = pending). Active relief expires after CHAOS_BOOST_RELIEF_DAYS. */
+  doneAt?: string;
 }
 
 export interface ChaosDimensionReport {
   id: string;
   name: string;
   habits: ChaosHabitStatus[]; // all linked, non-archived habits in this dimension
-  pct: number;                // sum of impacts of triggered habits, capped at 100
+  /** Violated (unchecked) manual principles — non-habit chaos participants. */
+  principles: { id: string; label: string; weight: number; kind: ChaosEventKind }[];
+  principlePct: number;       // sum of violated principle weights, capped at 100
+  /** Pending one-shot boosts (reminders) for this dimension. */
+  boosts: ChaosBoostStatus[];
+  /** Active transient events (one-off shocks, decaying over time). */
+  events: ChaosEventStatus[];
+  /** Sum of current decaying event pressure, capped at 100. */
+  eventPct: number;
+  /** Active relief from recently completed boosts (subtracted from pct). */
+  activeReliefs: ChaosBoostStatus[];
+  /** Expired boosts (relief faded) — newest first, capped, re-doable without retyping. */
+  pastBoosts: ChaosBoostStatus[];
+  reliefPct: number;          // sum of active reliefs, capped at 100
+  pct: number;                // habits triggered + principles violated + events − relief, floored at 0, capped at 100
 }
 
 export interface ChaosReport {
   dimensions: ChaosDimensionReport[];
   linkedHabitCount: number; // total linked habits across all dimensions
-  overallPct: number;       // average pct over dimensions that have linked habits
+  overallPct: number;       // average pct over dimensions with linked habits, violated principles or active events
+  eventHalfLifeDays: number;
+  eventHalfLifeLearned: boolean;
+  eventHalfLifeSource: 'personal' | 'prior';
 }
 
 export function computeChaosReport(asOf?: Date): ChaosReport {
   const today = asOf ?? new Date();
   const dims = getChaosDimensions();
+  const decay = computeChaosDecay(data.emotionalEvents, data.emotionalChecks);
   const linkedByDim = new Map<string, ChaosHabitStatus[]>();
   let linkedHabitCount = 0;
 
@@ -3953,8 +5964,14 @@ export function computeChaosReport(asOf?: Date): ChaosReport {
     const links = getHabitChaosLinks(habit);
     if (links.length === 0 || !habit.chaosThresholdDays) continue;
 
-    const missedStreak = computeMissedStreak(habit, today);
-    const triggered = missedStreak >= habit.chaosThresholdDays;
+    // Display streak stays calendar-based (unbounded, e.g. "manqué 35j") for
+    // daily habits; for non-daily habits it shows missed SESSIONS (a 35-day
+    // calendar streak is normal life for 1×/week, not chaos). The TRIGGER
+    // always uses the occurrence model (cry-wolf guard).
+    const streak = computeMissedStreak(habit, today);
+    const sess = computeMissedSessions(habit, habit.chaosThresholdDays, today);
+    const missedStreak = sess.perWeek < 7 ? Math.round(sess.missed * 10) / 10 : streak;
+    const triggered = sess.missed >= habit.chaosThresholdDays;
     for (const link of links) {
       const status: ChaosHabitStatus = {
         habitId: habit.id,
@@ -3963,8 +5980,10 @@ export function computeChaosReport(asOf?: Date): ChaosReport {
         thresholdDays: habit.chaosThresholdDays,
         missedStreak,
         triggered,
-        progress: habit.chaosThresholdDays > 0 ? Math.min(1, missedStreak / habit.chaosThresholdDays) : 0,
+        perWeek: sess.perWeek,
+        progress: habit.chaosThresholdDays > 0 ? Math.min(1, sess.missed / habit.chaosThresholdDays) : 0,
         cause: link.cause,
+        why: habit.why && habit.why.length > 0 ? [...habit.why] : undefined,
       };
       if (!linkedByDim.has(link.dimension)) linkedByDim.set(link.dimension, []);
       linkedByDim.get(link.dimension)!.push(status);
@@ -3974,16 +5993,66 @@ export function computeChaosReport(asOf?: Date): ChaosReport {
 
   const dimensions: ChaosDimensionReport[] = dims.map((dim) => {
     const habits = linkedByDim.get(dim.id) ?? [];
-    const pct = Math.min(100, habits.reduce((s, h) => s + (h.triggered ? h.impact : 0), 0));
-    return { id: dim.id, name: dim.name, habits, pct };
+    const habitPct = habits.reduce((s, h) => s + (h.triggered ? h.impact : 0), 0);
+    // Manual principles are first-class chaos participants: an UNCHECKED
+    // (violated) principle heats its dimension even with zero linked habits.
+    // Checked = held = no heat.
+    const principles = (dim.triggers ?? [])
+      .filter((t) => !t.active)
+      .map((t) => ({ id: t.id, label: t.label, weight: t.weight, kind: normalizeChaosEventKind(t.kind) }));
+    const principlePct = Math.min(100, principles.reduce((s, p) => s + p.weight, 0));
+    // One-shot boosts: pending = reminders, recently done = temporary relief.
+    const dimBoosts = boostList().filter((b) => b.dimensionId === dim.id);
+    const boosts: ChaosBoostStatus[] = dimBoosts
+      .filter((b) => !b.doneAt)
+      .map((b) => ({ id: b.id, label: b.label, relief: b.relief }));
+    const boostAge = (b: ChaosBoost): number =>
+      b.doneAt ? daysSinceDateKey(b.doneAt, today) : NaN;
+    const activeReliefs: ChaosBoostStatus[] = dimBoosts
+      .filter((b) => {
+        const age = boostAge(b);
+        return Number.isFinite(age) && age >= 0 && age < CHAOS_BOOST_RELIEF_DAYS;
+      })
+      .map((b) => ({ id: b.id, label: b.label, relief: b.relief, doneAt: b.doneAt }));
+    // Expired = done 7+ days ago (relief faded) — kept for one-click re-do.
+    const pastBoosts: ChaosBoostStatus[] = dimBoosts
+      .filter((b) => {
+        const age = boostAge(b);
+        return Number.isFinite(age) && age >= CHAOS_BOOST_RELIEF_DAYS;
+      })
+      .sort((a, b) => (b.doneAt ?? '').localeCompare(a.doneAt ?? ''))
+      .slice(0, 5)
+      .map((b) => ({ id: b.id, label: b.label, relief: b.relief, doneAt: b.doneAt }));
+    const reliefPct = Math.min(100, activeReliefs.reduce((s, b) => s + b.relief, 0));
+    // Transient events: current contribution = impact × 2^(−age / halfLife).
+    const events = chaosEventList()
+      .filter((e) => e.dimensionId === dim.id)
+      .map((e) => computeChaosEventStatus(e, decay.halfLifeDays, today))
+      .filter((s) => s.active)
+      .sort((a, b) => b.current - a.current);
+    const eventPct = Math.min(100, Math.round(events.reduce((s, e) => s + e.current, 0)));
+    const pct = Math.max(0, Math.min(100, habitPct + principlePct + eventPct - reliefPct));
+    return {
+      id: dim.id, name: dim.name, habits, principles, principlePct,
+      boosts, events, eventPct, activeReliefs, pastBoosts, reliefPct, pct,
+    };
   });
 
-  const dimsWithHabits = dimensions.filter((d) => d.habits.length > 0);
-  const overallPct = dimsWithHabits.length > 0
-    ? Math.round(dimsWithHabits.reduce((sum, d) => sum + d.pct, 0) / dimsWithHabits.length)
+  const dimsWithSignal = dimensions.filter(
+    (d) => d.habits.length > 0 || d.principles.length > 0 || d.events.length > 0,
+  );
+  const overallPct = dimsWithSignal.length > 0
+    ? Math.round(dimsWithSignal.reduce((sum, d) => sum + d.pct, 0) / dimsWithSignal.length)
     : 0;
 
-  return { dimensions, linkedHabitCount, overallPct };
+  return {
+    dimensions,
+    linkedHabitCount,
+    overallPct,
+    eventHalfLifeDays: decay.halfLifeDays,
+    eventHalfLifeLearned: decay.learned,
+    eventHalfLifeSource: decay.source,
+  };
 }
 
 // --- Chaos history: evolution of overall pressure over the last N days ---

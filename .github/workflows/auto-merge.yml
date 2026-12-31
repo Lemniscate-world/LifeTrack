@@ -1,0 +1,108 @@
+# Auto-merge: merges pull requests automatically once CI is green when the PR
+# is accepted (approved review) or explicitly marked with the `automerge` label.
+#
+# The heavy lifting is done by GitHub's native auto-merge (`gh pr merge --auto`):
+# GitHub itself waits for every required status check in branch protection and
+# then performs the squash merge, so master never falls behind again.
+#
+# Security: pull_request_target runs on the base branch workflow (never executes
+# PR code) and gets a write token for same-repo events; fork PRs are skipped
+# explicitly. No untrusted PR code is ever checked out or executed.
+name: auto-merge
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, labeled, unlabeled, ready_for_review, converted_to_draft]
+  pull_request_review:
+    types: [submitted, dismissed]
+  check_suite:
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+
+concurrency:
+  group: auto-merge-${{ github.event.pull_request.number || github.event.check_suite.pull_requests[0].number || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  auto-merge:
+    runs-on: ubuntu-latest
+    if: github.event_name != 'check_suite' || github.event.check_suite.pull_requests[0].number != null
+    steps:
+      - name: Enable or disable auto-merge
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            let prNumber = context.payload.pull_request?.number;
+            if (!prNumber && context.payload.check_suite?.pull_requests?.length) {
+              prNumber = context.payload.check_suite.pull_requests[0].number;
+            }
+            if (!prNumber) {
+              core.info('No pull request associated with this event.');
+              return;
+            }
+
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
+
+            // Only same-repo PRs (forks do not get write tokens anyway).
+            if (pr.head.repo.full_name !== `${owner}/${repo}`) {
+              core.info(`Skipping fork PR #${prNumber} from ${pr.head.repo.full_name}.`);
+              return;
+            }
+
+            const labels = pr.labels.map((l) => l.name);
+            const hasAutoLabel = labels.includes('automerge');
+
+            const { data: reviews } = await github.rest.pulls.listReviews({ owner, repo, pull_number: prNumber, per_page: 100 });
+            const latestByUser = new Map();
+            for (const r of reviews) {
+              if (r.user?.login) latestByUser.set(r.user.login, r.state);
+            }
+            const approved = [...latestByUser.values()].includes('APPROVED');
+            const changesRequested = [...latestByUser.values()].includes('CHANGES_REQUESTED');
+
+            const eligible = !pr.draft && !changesRequested && (hasAutoLabel || approved);
+            core.info(`PR #${prNumber}: draft=${pr.draft} label=${hasAutoLabel} approved=${approved} changesRequested=${changesRequested} state=${pr.state} merged=${pr.merged}`);
+
+            if (pr.state !== 'open' || pr.merged) {
+              core.info('PR is not open anymore; nothing to do.');
+              return;
+            }
+
+            if (eligible) {
+              try {
+                await github.graphql(`
+                  mutation($id: ID!) {
+                    enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: SQUASH }) {
+                      pullRequest { number autoMergeRequest { enabledAt } }
+                    }
+                  }
+                `, { id: pr.node_id });
+                core.info(`Auto-merge enabled for PR #${prNumber} (squash).`);
+              } catch (e) {
+                // Auto-merge can already be enabled or the branch has no requirements.
+                core.warning(`Could not enable auto-merge: ${e.message}`);
+              }
+            } else {
+              const enabled = !!pr.auto_merge;
+              if (enabled) {
+                try {
+                  await github.graphql(`
+                    mutation($id: ID!) {
+                      disablePullRequestAutoMerge(input: { pullRequestId: $id }) {
+                        pullRequest { number }
+                      }
+                    }
+                  `, { id: pr.node_id });
+                  core.info(`Auto-merge disabled for PR #${prNumber}: no approval and no automerge label.`);
+                } catch (e) {
+                  core.warning(`Could not disable auto-merge: ${e.message}`);
+                }
+              } else {
+                core.info('Not approved and no automerge label; auto-merge stays off.');
+              }
+            }

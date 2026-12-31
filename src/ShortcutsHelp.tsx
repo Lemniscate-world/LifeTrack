@@ -10,6 +10,7 @@ const SHORTCUTS = [
   { keys: 'Ctrl+Y', desc: 'Redo last undo' },
   { keys: 'Ctrl+N', desc: 'Add new habit' },
   { keys: 'Ctrl+S', desc: 'Force save' },
+  { keys: 'F1', desc: 'Open the tutorial for the current tab' },
   { keys: '?', desc: 'Show/hide this help' },
   { keys: 'Esc', desc: 'Close any editor' },
 ];

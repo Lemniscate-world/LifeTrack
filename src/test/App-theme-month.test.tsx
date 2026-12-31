@@ -8,9 +8,9 @@ import App from '../App';
 beforeEach(() => { localStorage.clear(); resetStore(); });
 
 async function addUI(user: ReturnType<typeof userEvent.setup>, name: string) {
-  await user.click(screen.getByText('+ New Habit'));
-  await user.type(screen.getByPlaceholderText('Habit name...'), name);
-  await user.click(screen.getByText('Add'));
+  await user.click(screen.getByText('+ Nouvelle habitude'));
+  await user.type(screen.getByPlaceholderText("Nom de l'habitude..."), name);
+  await user.click(screen.getByText('Ajouter'));
 }
 
 describe('Theme cycling', () => {
@@ -48,24 +48,24 @@ describe('Month navigation', () => {
   it('navigates to previous month', async () => {
     const user = userEvent.setup();
     render(<App />);
-    const initial = screen.getByText(/2026/).textContent;
+    const initial = document.querySelector('.month-label')!.textContent;
     await user.click(document.querySelectorAll('.month-arrow')[0]);
-    expect(screen.getByText(/2026/).textContent).not.toBe(initial);
+    expect(document.querySelector('.month-label')!.textContent).not.toBe(initial);
   });
 
   it('navigates to next month', async () => {
     const user = userEvent.setup();
     render(<App />);
-    const initial = screen.getByText(/2026/).textContent;
+    const initial = document.querySelector('.month-label')!.textContent;
     await user.click(document.querySelectorAll('.month-arrow')[1]);
-    expect(screen.getByText(/2026/).textContent).not.toBe(initial);
+    expect(document.querySelector('.month-label')!.textContent).not.toBe(initial);
   });
 });
 
 describe('Empty state', () => {
   it('shows no habits message', () => {
     render(<App />);
-    expect(screen.getByText('No habits yet')).toBeInTheDocument();
+    expect(screen.getByText('Aucune habitude')).toBeInTheDocument();
   });
 
   it('shows Ctrl+N hint', () => {
@@ -77,15 +77,18 @@ describe('Empty state', () => {
     const user = userEvent.setup();
     render(<App />);
     await addUI(user, 'First');
-    expect(screen.queryByText('No habits yet')).toBeNull();
+    expect(screen.queryByText('Aucune habitude')).toBeNull();
   });
 });
 
 describe('Navbar', () => {
   it('renders all tabs', () => {
     render(<App />);
-    for (const tab of ['Grid', 'Statistics', 'History', 'Stacks', 'Chaos', 'Insights']) {
+    for (const tab of ['Grid', 'Chaos', 'Insights']) {
       expect(screen.getByText(tab)).toBeInTheDocument();
+    }
+    for (const removed of ['History', 'Gains', 'Statistics', 'Skills', 'Urges Book', 'Stacks']) {
+      expect(screen.queryByText(removed)).toBeNull();
     }
   });
 
