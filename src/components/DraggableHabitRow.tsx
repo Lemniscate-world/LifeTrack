@@ -3,7 +3,7 @@
 // The row is draggable, but only a grip icon acts as the drag handle
 // so buttons (archive, stack, category, etc.) remain fully clickable.
 
-import { type PropsWithChildren, type CSSProperties } from 'react';
+import { type CSSProperties, type PropsWithChildren } from 'react';
 import { Draggable } from '@hello-pangea/dnd';
 
 interface Props {
