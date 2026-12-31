@@ -1,4 +1,4 @@
-﻿# LifeTrack — Experimental Habit Tracking
+# LifeTrack — Experimental Habit Tracking
 
 LifeTrack is a local-first Windows desktop app for tracking habits, mood, emotional processing and personal experiments. It combines a visual habit grid with a chaos-pressure dashboard, evidence-based insights, predictors, N-of-1 experiments and an optional AI coach. Built with React + TypeScript + Tauri v2.
 
@@ -87,3 +87,15 @@ See [CHANGELOG.md](CHANGELOG.md) for release history and [docs/specs/2026-12-31-
 
 ## License
 MIT
+
+<!-- kuro-docs:start -->
+## Project snapshot â€” auto-synced
+
+- **Version** : `0.6.3` (`package.json`)
+- **Stack** : React Â· Vite Â· TypeScript Â· Tauri
+- **Commandes** : `npm test` Â· `npm run lint` Â· `npm run build` Â· `npm run dev` Â· `npm run package`
+- **Docs** : [docs/README.md](docs/README.md) Â· [CHANGELOG.md](CHANGELOG.md)
+- **DerniÃ¨re release** : `v0.2.1` (2026-06-30)
+- **Dernier changement** : docs: refresh README + CHANGELOG, remove unrelated Goblin study from repo (2026-12-31)
+
+<!-- kuro-docs:end -->
