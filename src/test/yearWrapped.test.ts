@@ -101,11 +101,11 @@ describe('computeYearWrapped', () => {
     ];
     data.journalEntries = [
       {
-        id: 'j1', content: 'Entry', personality: 'mentor', response: '',
+        id: 'j1', content: 'Entry', personality: 'coach', response: '',
         createdAt: '2026-07-01T10:00:00.000Z',
       },
       {
-        id: 'j2', content: 'Old entry', personality: 'mentor', response: '',
+        id: 'j2', content: 'Old entry', personality: 'coach', response: '',
         createdAt: '2024-07-01T10:00:00.000Z',
       },
     ];
