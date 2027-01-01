@@ -98,7 +98,7 @@ MIT
 - **Stack** : React · Vite · TypeScript · Tauri
 - **Commandes** : `npm test` · `npm run lint` · `npm run build` · `npm run dev` · `npm run package`
 - **Docs** : [docs/README.md](docs/README.md) · [CHANGELOG.md](CHANGELOG.md)
-- **Dernière release** : [`v0.6.3`](https://github.com/Hackin-Life-X/LifeTrack/releases/tag/v0.6.3) (2026-12-31)
-- **Dernier changement** : fix(ci): permission contents:write pour publier la release + Pages legacy (2026-12-31)
+- **Dernière release** : `v0.6.3` (2026-12-31)
+- **Dernier changement** : fix(ci): permission contents:write pour publier la release + Pages legacy (#49) (2026-12-31)
 
 <!-- kuro-docs:end -->

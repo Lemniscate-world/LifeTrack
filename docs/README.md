@@ -16,5 +16,5 @@ Index généré et maintenu par Kuro (`docs_autosync.py`). Ajoutez vos pages dan
 - [specs/stacks.md](specs/stacks.md) — SPEC — Habit Stacking (Phase 6)
 - [superpowers/specs/2026-08-31-principles-chaos-design.md](superpowers/specs/2026-08-31-principles-chaos-design.md) — Design Spec — Lisibilité de Principles dans Chaos
 
-_Dernier changement documenté : docs: refresh README + CHANGELOG, remove unrelated Goblin study from repo (2026-12-31)_
+_Dernier changement documenté : fix(ci): permission contents:write pour publier la release + Pages legacy (#49) (2026-12-31)_
 <!-- kuro-docs:end -->

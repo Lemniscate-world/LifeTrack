@@ -24,6 +24,41 @@ All notable changes to LifeTrack are documented in this file.
 - Unrelated study assets accidentally tracked in LifeTrack (`Goblin Study/`).
 
 
+
+## [0.6.3] - 2026-12-31
+
+### Changes (auto-generated from git)
+- fix(reinstall): chaine de restauration fichiers operationnelle + Cargo.toml/tauri.conf corriges (a591bbb, 2026-08-19)
+- feat(theme): Noir & Blanc - monochrome editorial brutal (theme-bw) + traits horizontaux restaures en compact (d0d768b, 2026-08-19)
+- feat(compact): auto-compact au seuil d'habitudes, densite Standard/Dense/Ultra, colonne du jour + grille cellulaire visible (85dd6b8, 2026-08-19)
+- polish(bw+grid): noir & blanc cohérent + grid sticky habitudes + séparateurs semaines (57271bd, 2026-08-20)
+- feat(gamification+onboarding): streak accentué + état vide avec suggestions (a1d853b, 2026-08-20)
+- fix(drag): drag & drop fluide + sticky fix + handle agrandi (8c00c9f, 2026-08-21)
+- fix(drag): drop au bon endroit - tri par order + tr display table + placeholder visible (e3c1549, 2026-08-21)
+- feat(insights): TREND et Burnout profonds - h, p, n, magnitude, caveat puissance (98cc281, 2026-08-21)
+- feat(insights): themes journal/notes profonds - lexique 80+ FR/EN + TF-IDF (51eaad4, 2026-08-21)
+- feat(insights+corr): dedoublonnage TREND, rotation 6h, scatter dans inspecteur, landing Top insights (e2fc20f, 2026-08-21)
+- feat(insights): moteur d'analyse profonde - chaines, prevision serie, mots propres, dose, interference (6520f9d, 2026-08-21)
+- feat(deep): 5 moteurs supplementaires - calibration objectif, premier coche, drift weekend, synergie duo, charge hebdo (0b4f465, 2026-08-21)
+- refactor(insights): reconstruction - 13 regles generiques supprimees, anciennes approfondies, plan objectif avec mini-calendrier (b2b87be, 2026-08-21)
+- feat(insights->grid): jours planifies cercles, stacks rails, pont savoir, IA repliee en fin, auto-ingest fix (0ae56d5, 2026-08-21)
+- feat(plans): ancrage scientifique + revue hebdo + heatmap 8 sem + export ics (4057aa4, 2026-08-21)
+- fix(knowledge): bloque les habitudes arXiv brutes - garde isJunkyHabitName, adoption opt-in, quarantaine au chargement (e8d38dd, 2026-08-21)
+- fix(knowledge): quarantaine rejouee apres chaque restauration (backup/file recovery ressuscitaient les entrees arXiv) (ea24231, 2026-08-21)
+- feat(insights): directive du jour + plans des demain (visibles en grid) + quarantaine self-healing au save (6ef19ca, 2026-08-22)
+- feat: batch 20 ameliorations - 4 nouveaux moteurs, sparklines, flame, recovery ring, undo archive, alt+fleches/T, print ledger, throttle raw json, sante donnees (a1ef937, 2026-08-23)
+- feat(grid): retrait sparklines + passe densite/clarte - zebre globale, today marque partout, noms tronques, badges slim (cfe7357, 2026-08-24)
+- feat(psych): plans bimodaux acquisition/abstinence - vigilance Marlatt, si-alors MCII scope, fresh-start, AVE neutralise (549a7bd, 2026-08-24)
+- feat(psych): intent do/avoid par habitude (override utilisateur) + heuristique elargie prefixes no/sans/stop (01bd346, 2026-08-24)
+- feat(grid): recherche rapide d'habitude - filtre live insensible aux accents, Ctrl+F, Echap vide, drag guardie pendant filtre (3c128b3, 2026-08-26)
+- chore(rules): synchro redirector 52 regles + workflow compliance + manifest [kuro-guard] (4c5ad2d, 2026-08-26)
+- fix(ci): compliance R76 + eslint no-undef (minimal) (#24) (a45b80c, 2026-09-14)
+- Release v0.6.3 — Chaos boosts persistants, Year Wrapped, tutoriels par onglet, auto-merge CI (#36) (d9a35cb, 2026-12-31)
+- chore(deps): synchronise package-lock (npm ci) (#46) (5bb16ff, 2026-12-31)
+- ci(pages): deploiement GitHub Pages de docs/ via actions/deploy-pages (#47) (9fe5ae0, 2026-12-31)
+- ci(pages): redeploy sur PR fusionnee (auto-merge ne declenche pas push) (#48) (b21e799, 2026-12-31)
+- fix(ci): permission contents:write pour publier la release + Pages legacy (#49) (caab8ee, 2026-12-31)
+
 ## [Unreleased] - Psychologie des plans : acquisition vs abstinence (2026-08-22)
 
 ### Added
